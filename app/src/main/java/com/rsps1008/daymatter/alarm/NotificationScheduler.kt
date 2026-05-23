@@ -78,7 +78,11 @@ object NotificationScheduler {
     fun postReminder(context: Context, event: EventItem) {
         createChannel(context)
         val countdown = CountdownLogic.resolveCountdown(event)
-        val text = UiText.countdownNotification(countdown.days)
+        val text = if (countdown.days <= 0L) {
+            UiText.reminderToday(event.title, event.category)
+        } else {
+            UiText.reminderInDays(countdown.days)
+        }
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)

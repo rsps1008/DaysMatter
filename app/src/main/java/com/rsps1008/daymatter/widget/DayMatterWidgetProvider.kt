@@ -1,5 +1,6 @@
 package com.rsps1008.daysmatter.widget
 
+import android.app.AlarmManager
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
@@ -14,12 +15,25 @@ import com.rsps1008.daysmatter.data.CountdownLogic
 import com.rsps1008.daysmatter.data.DayMatterRepository
 import com.rsps1008.daysmatter.data.EventItem
 import com.rsps1008.daysmatter.ui.UiText
+import java.time.LocalDate
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 class DayMatterWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
         appWidgetIds.forEach { updateWidget(context, appWidgetManager, it) }
+        scheduleNextDailyRefresh(context)
+    }
+
+    override fun onEnabled(context: Context) {
+        super.onEnabled(context)
+        scheduleNextDailyRefresh(context)
+    }
+
+    override fun onDisabled(context: Context) {
+        super.onDisabled(context)
+        cancelDailyRefresh(context)
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -38,6 +52,9 @@ class DayMatterWidgetProvider : AppWidgetProvider() {
                 if (widgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
                     resetWidgetSelection(context, widgetId)
                 }
+                requestUpdate(context)
+            }
+            ACTION_WIDGET_DAILY_REFRESH -> {
                 requestUpdate(context)
             }
             Intent.ACTION_DATE_CHANGED,
@@ -229,8 +246,11 @@ class DayMatterWidgetProvider : AppWidgetProvider() {
     companion object {
         private const val WIDGET_PREFS = "daymatter_widget_state"
         private const val SELECTION_PREFIX = "selected_event_id"
+        private const val DAILY_REFRESH_REQUEST_CODE = 2801
+        private const val DAILY_REFRESH_WINDOW_MILLIS = 15 * 60 * 1000L
         private const val ACTION_WIDGET_NEXT_EVENT = "com.rsps1008.daysmatter.widget.ACTION_WIDGET_NEXT_EVENT"
         private const val ACTION_WIDGET_RESET_NEAREST = "com.rsps1008.daysmatter.widget.ACTION_WIDGET_RESET_NEAREST"
+        private const val ACTION_WIDGET_DAILY_REFRESH = "com.rsps1008.daysmatter.widget.ACTION_WIDGET_DAILY_REFRESH"
 
         fun requestUpdate(context: Context) {
             val manager = AppWidgetManager.getInstance(context)
@@ -238,6 +258,8 @@ class DayMatterWidgetProvider : AppWidgetProvider() {
             val ids = manager.getAppWidgetIds(component)
             if (ids.isNotEmpty()) {
                 DayMatterWidgetProvider().onUpdate(context, manager, ids)
+            } else {
+                cancelDailyRefresh(context)
             }
         }
 
@@ -248,6 +270,47 @@ class DayMatterWidgetProvider : AppWidgetProvider() {
 
         fun isNearestWidgetEvent(context: Context, eventId: Long): Boolean {
             return DayMatterWidgetProvider().widgetEvents().firstOrNull()?.id == eventId
+        }
+
+        fun scheduleNextDailyRefresh(context: Context) {
+            val appContext = context.applicationContext
+            val manager = AppWidgetManager.getInstance(appContext)
+            val component = ComponentName(appContext, DayMatterWidgetProvider::class.java)
+            if (manager.getAppWidgetIds(component).isEmpty()) {
+                cancelDailyRefresh(appContext)
+                return
+            }
+
+            val triggerAt = LocalDate.now()
+                .plusDays(1)
+                .atStartOfDay(ZoneId.systemDefault())
+                .plusMinutes(1)
+                .toInstant()
+                .toEpochMilli()
+            val alarmManager = appContext.getSystemService(AlarmManager::class.java)
+            alarmManager.setWindow(
+                AlarmManager.RTC_WAKEUP,
+                triggerAt,
+                DAILY_REFRESH_WINDOW_MILLIS,
+                dailyRefreshIntent(appContext),
+            )
+        }
+
+        private fun cancelDailyRefresh(context: Context) {
+            val alarmManager = context.getSystemService(AlarmManager::class.java)
+            alarmManager.cancel(dailyRefreshIntent(context.applicationContext))
+        }
+
+        private fun dailyRefreshIntent(context: Context): PendingIntent {
+            val intent = Intent(context, DayMatterWidgetProvider::class.java).apply {
+                action = ACTION_WIDGET_DAILY_REFRESH
+            }
+            return PendingIntent.getBroadcast(
+                context,
+                DAILY_REFRESH_REQUEST_CODE,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
         }
     }
 }

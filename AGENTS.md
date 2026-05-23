@@ -88,6 +88,10 @@
 - 2026-05-23 00:05: 已為提醒排程加入精準鬧鐘與通知權限檢查，避免 `POST_NOTIFICATIONS` / exact alarm lint 警告，`assembleDebug` 驗證通過。
 - 2026-05-23 10:03: 已修正 manifest 的 component classname，避免 `applicationId` 與實際 package 不一致導致 App 啟動時找不到 `DayMatterApplication`，`assembleDebug` 驗證通過。
 - 2026-05-23 10:10: 已將專案內相關 `com.rsps1008.daymatter` package 與參照統一改為 `com.rsps1008.daysmatter`，`assembleDebug` 驗證通過。
+- 2026-05-23 10:15: 已調整提醒通知文案，今天到期時生日 / 紀念日顯示對應尾碼，其他分類則只顯示 `今天是 XXX`，`assembleDebug` 驗證通過。
+- 2026-05-23 10:20: 正在調整桌面 Widget 跨日刷新與尺寸門檻，目標是在節省電力的前提下午夜後自動更新日期，並讓 launcher 更容易以 3x1 起始、可拉展到較寬較高尺寸。
+- 2026-05-23 10:25: 已完成 Widget 跨日刷新與尺寸調整：以每日一次 `AlarmManager.setWindow` 在午夜後刷新並重排下一次，widget 移除時取消排程；尺寸改為 3x1 起始、允許水平與垂直拉展，並縮小實際版面內容，`assembleDebug` 驗證通過。
+- 2026-05-23 10:30: 已將 app 名稱改為中文 `倒數日`、英文 `Days Matter`，並同步調整 app 內標題字串，`assembleDebug` 驗證通過。
 
 ## 待辦
 - 之後若要進一步上線，可再補強：提醒精準排程、Widget 互動、測試與刪除舊事件的確認流程。

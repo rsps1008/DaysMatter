@@ -2,6 +2,7 @@ package com.rsps1008.daysmatter.ui
 
 import java.util.Locale
 import kotlin.math.abs
+import com.rsps1008.daysmatter.data.EventCategory
 
 object UiText {
     private fun isEnglish(): Boolean {
@@ -12,7 +13,7 @@ object UiText {
         return if (isEnglish()) en else zh
     }
 
-    fun appTitle(): String = "DayMatter"
+    fun appTitle(): String = text("倒數日", "Days Matter")
     fun eventsCount(count: Int): String = text("$count 個事件", "$count events")
     fun settings(): String = text("設定", "Settings")
     fun addEvent(): String = text("新增事件", "Add event")
@@ -80,6 +81,13 @@ object UiText {
     fun reminderChannelDescription(): String = text("事件提醒通知", "Event reminder notifications")
     fun reminderToday(): String = text("今天到了", "Today is here")
     fun reminderInDays(days: Long): String = text("還有 $days 天", "In $days days")
+    fun reminderToday(eventTitle: String, category: EventCategory): String {
+        return when (category) {
+            EventCategory.BIRTHDAY -> text("今天是 $eventTitle - 生日", "Today is $eventTitle - Birthday")
+            EventCategory.ANNIVERSARY -> text("今天是 $eventTitle - 紀念日", "Today is $eventTitle - Anniversary")
+            else -> text("今天是 $eventTitle", "Today is $eventTitle")
+        }
+    }
 
     fun widgetEmptyTitle(): String = text("尚未設定 Widget 事件", "No widget event set")
     fun widgetEmptyCategory(): String = text("請設定", "Set up")
