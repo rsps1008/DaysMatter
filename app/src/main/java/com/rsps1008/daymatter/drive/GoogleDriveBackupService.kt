@@ -1,4 +1,4 @@
-package com.rsps1008.daymatter.drive
+package com.rsps1008.daysmatter.drive
 
 import android.app.Activity
 import android.content.Intent

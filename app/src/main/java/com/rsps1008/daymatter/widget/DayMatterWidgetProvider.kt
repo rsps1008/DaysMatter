@@ -1,4 +1,4 @@
-package com.rsps1008.daymatter.widget
+package com.rsps1008.daysmatter.widget
 
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
@@ -8,12 +8,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.widget.RemoteViews
-import com.rsps1008.daymatter.MainActivity
-import com.rsps1008.daymatter.R
-import com.rsps1008.daymatter.data.CountdownLogic
-import com.rsps1008.daymatter.data.DayMatterRepository
-import com.rsps1008.daymatter.data.EventItem
-import com.rsps1008.daymatter.ui.UiText
+import com.rsps1008.daysmatter.MainActivity
+import com.rsps1008.daysmatter.R
+import com.rsps1008.daysmatter.data.CountdownLogic
+import com.rsps1008.daysmatter.data.DayMatterRepository
+import com.rsps1008.daysmatter.data.EventItem
+import com.rsps1008.daysmatter.ui.UiText
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
@@ -229,8 +229,8 @@ class DayMatterWidgetProvider : AppWidgetProvider() {
     companion object {
         private const val WIDGET_PREFS = "daymatter_widget_state"
         private const val SELECTION_PREFIX = "selected_event_id"
-        private const val ACTION_WIDGET_NEXT_EVENT = "com.rsps1008.daymatter.widget.ACTION_WIDGET_NEXT_EVENT"
-        private const val ACTION_WIDGET_RESET_NEAREST = "com.rsps1008.daymatter.widget.ACTION_WIDGET_RESET_NEAREST"
+        private const val ACTION_WIDGET_NEXT_EVENT = "com.rsps1008.daysmatter.widget.ACTION_WIDGET_NEXT_EVENT"
+        private const val ACTION_WIDGET_RESET_NEAREST = "com.rsps1008.daysmatter.widget.ACTION_WIDGET_RESET_NEAREST"
 
         fun requestUpdate(context: Context) {
             val manager = AppWidgetManager.getInstance(context)

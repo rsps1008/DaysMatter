@@ -1,4 +1,4 @@
-package com.rsps1008.daymatter
+package com.rsps1008.daysmatter
 
 import android.Manifest
 import android.content.Intent
@@ -16,8 +16,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.core.content.ContextCompat
 import androidx.core.app.ActivityCompat
-import com.rsps1008.daymatter.ui.DayMatterApp
-import com.rsps1008.daymatter.ui.DayMatterTheme
+import com.rsps1008.daysmatter.ui.DayMatterApp
+import com.rsps1008.daysmatter.ui.DayMatterTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
@@ -32,7 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.rsps1008.daymatter.ui.UiText
+import com.rsps1008.daysmatter.ui.UiText
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {

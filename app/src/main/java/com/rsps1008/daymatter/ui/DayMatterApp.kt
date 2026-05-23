@@ -1,4 +1,4 @@
-package com.rsps1008.daymatter.ui
+package com.rsps1008.daysmatter.ui
 
 import android.app.Activity
 import android.app.DatePickerDialog
@@ -90,14 +90,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.rsps1008.daymatter.MainViewModel
-import com.rsps1008.daymatter.data.CategoryFilter
-import com.rsps1008.daymatter.data.CountdownLogic
-import com.rsps1008.daymatter.data.DayMatterRepository
-import com.rsps1008.daymatter.data.EventCategory
-import com.rsps1008.daymatter.data.EventItem
-import com.rsps1008.daymatter.data.RepeatType
-import com.rsps1008.daymatter.drive.GoogleDriveBackupService
+import com.rsps1008.daysmatter.MainViewModel
+import com.rsps1008.daysmatter.data.CategoryFilter
+import com.rsps1008.daysmatter.data.CountdownLogic
+import com.rsps1008.daysmatter.data.DayMatterRepository
+import com.rsps1008.daysmatter.data.EventCategory
+import com.rsps1008.daysmatter.data.EventItem
+import com.rsps1008.daysmatter.data.RepeatType
+import com.rsps1008.daysmatter.drive.GoogleDriveBackupService
 import kotlinx.coroutines.launch
 import java.io.FileOutputStream
 import java.time.LocalDate

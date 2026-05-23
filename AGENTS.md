@@ -84,6 +84,10 @@
 - 2026-05-09 15:00: 已完成 `docs/privacy-policy/index.html`，頁面內容已改成 DayMatter 版並保留單頁卡片式隱私政策版型。
 - 2026-05-09 15:05: 正在建立 `docs/index.html` 產品頁面，讓 DayMatter 官網首頁可以提供功能總覽、資料說明與隱私權政策入口。
 - 2026-05-09 15:10: 已完成 `docs/index.html` 產品頁面，首頁已補上 DayMatter 的功能總覽、資料說明、公開資訊與隱私權政策入口。
+- 2026-05-23 00:00: 已修正 `NotificationScheduler` 與相關檔案的 `R` import namespace，恢復 `assembleDebug` 編譯通過。
+- 2026-05-23 00:05: 已為提醒排程加入精準鬧鐘與通知權限檢查，避免 `POST_NOTIFICATIONS` / exact alarm lint 警告，`assembleDebug` 驗證通過。
+- 2026-05-23 10:03: 已修正 manifest 的 component classname，避免 `applicationId` 與實際 package 不一致導致 App 啟動時找不到 `DayMatterApplication`，`assembleDebug` 驗證通過。
+- 2026-05-23 10:10: 已將專案內相關 `com.rsps1008.daymatter` package 與參照統一改為 `com.rsps1008.daysmatter`，`assembleDebug` 驗證通過。
 
 ## 待辦
 - 之後若要進一步上線，可再補強：提醒精準排程、Widget 互動、測試與刪除舊事件的確認流程。

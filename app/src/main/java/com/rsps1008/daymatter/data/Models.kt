@@ -1,6 +1,6 @@
-package com.rsps1008.daymatter.data
+package com.rsps1008.daysmatter.data
 
-import com.rsps1008.daymatter.R
+import com.rsps1008.daysmatter.R
 import java.time.LocalDate
 import java.time.LocalTime
 import java.util.Locale

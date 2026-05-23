@@ -1,9 +1,9 @@
-package com.rsps1008.daymatter.data
+package com.rsps1008.daysmatter.data
 
 import android.content.Context
 import android.util.Log
-import com.rsps1008.daymatter.alarm.NotificationScheduler
-import com.rsps1008.daymatter.widget.DayMatterWidgetProvider
+import com.rsps1008.daysmatter.alarm.NotificationScheduler
+import com.rsps1008.daysmatter.widget.DayMatterWidgetProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow

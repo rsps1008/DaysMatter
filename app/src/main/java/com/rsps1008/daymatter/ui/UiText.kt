@@ -1,4 +1,4 @@
-package com.rsps1008.daymatter.ui
+package com.rsps1008.daysmatter.ui
 
 import java.util.Locale
 import kotlin.math.abs

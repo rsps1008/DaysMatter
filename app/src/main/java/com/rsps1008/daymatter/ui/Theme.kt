@@ -1,4 +1,4 @@
-package com.rsps1008.daymatter.ui
+package com.rsps1008.daysmatter.ui
 
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme

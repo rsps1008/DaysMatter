@@ -1,9 +1,9 @@
-package com.rsps1008.daymatter
+package com.rsps1008.daysmatter
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.rsps1008.daymatter.data.DayMatterRepository
-import com.rsps1008.daymatter.data.EventItem
+import com.rsps1008.daysmatter.data.DayMatterRepository
+import com.rsps1008.daysmatter.data.EventItem
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 

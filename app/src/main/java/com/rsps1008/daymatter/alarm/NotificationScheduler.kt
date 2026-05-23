@@ -1,4 +1,4 @@
-package com.rsps1008.daymatter.alarm
+package com.rsps1008.daysmatter.alarm
 
 import android.app.AlarmManager
 import android.app.NotificationChannel
@@ -7,14 +7,16 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.content.pm.PackageManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
-import com.rsps1008.daymatter.R
-import com.rsps1008.daymatter.data.CountdownLogic
-import com.rsps1008.daymatter.data.DayMatterRepository
-import com.rsps1008.daymatter.data.EventItem
-import com.rsps1008.daymatter.data.RepeatType
-import com.rsps1008.daymatter.ui.UiText
+import androidx.core.content.ContextCompat
+import com.rsps1008.daysmatter.R
+import com.rsps1008.daysmatter.data.CountdownLogic
+import com.rsps1008.daysmatter.data.DayMatterRepository
+import com.rsps1008.daysmatter.data.EventItem
+import com.rsps1008.daysmatter.data.RepeatType
+import com.rsps1008.daysmatter.ui.UiText
 import java.time.LocalDate
 import java.time.ZoneId
 
@@ -58,7 +60,11 @@ object NotificationScheduler {
 
         val pendingIntent = pendingIntent(context, event.id) ?: return
         val alarmManager = context.getSystemService(AlarmManager::class.java)
-        alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !alarmManager.canScheduleExactAlarms()) {
+            alarmManager.set(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent)
+        } else {
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent)
+        }
     }
 
     fun cancel(context: Context, eventId: Long) {
@@ -82,6 +88,12 @@ object NotificationScheduler {
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .build()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
 
         NotificationManagerCompat.from(context).notify(event.id.toInt(), notification)
     }

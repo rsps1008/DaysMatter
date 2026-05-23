@@ -1,8 +1,8 @@
-package com.rsps1008.daymatter
+package com.rsps1008.daysmatter
 
 import android.app.Application
-import com.rsps1008.daymatter.alarm.NotificationScheduler
-import com.rsps1008.daymatter.data.DayMatterRepository
+import com.rsps1008.daysmatter.alarm.NotificationScheduler
+import com.rsps1008.daysmatter.data.DayMatterRepository
 
 class DayMatterApplication : Application() {
     override fun onCreate() {

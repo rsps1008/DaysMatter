@@ -6,7 +6,7 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application
-        android:name=".DayMatterApplication"
+        android:name="com.rsps1008.daysmatter.DayMatterApplication"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
@@ -17,7 +17,7 @@
         android:theme="@style/Theme.DayMatter">
 
         <activity
-            android:name=".MainActivity"
+            android:name="com.rsps1008.daysmatter.MainActivity"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -26,11 +26,11 @@
         </activity>
 
         <receiver
-            android:name=".alarm.ReminderReceiver"
+            android:name="com.rsps1008.daysmatter.alarm.ReminderReceiver"
             android:exported="false" />
 
         <receiver
-            android:name=".alarm.BootCompletedReceiver"
+            android:name="com.rsps1008.daysmatter.alarm.BootCompletedReceiver"
             android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
@@ -39,7 +39,7 @@
         </receiver>
 
         <receiver
-            android:name=".widget.DayMatterWidgetProvider"
+            android:name="com.rsps1008.daysmatter.widget.DayMatterWidgetProvider"
             android:exported="false"
             android:label="@string/widget_name">
             <intent-filter>
