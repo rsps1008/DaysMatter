@@ -55,13 +55,13 @@ class DayMatterWidgetProvider : AppWidgetProvider() {
                 requestUpdate(context)
             }
             ACTION_WIDGET_DAILY_REFRESH -> {
-                requestUpdate(context)
+                refreshToNearestAndUpdate(context)
             }
             Intent.ACTION_DATE_CHANGED,
             Intent.ACTION_TIME_CHANGED,
             Intent.ACTION_TIMEZONE_CHANGED,
             AppWidgetManager.ACTION_APPWIDGET_UPDATE -> {
-                requestUpdate(context)
+                refreshToNearestAndUpdate(context)
             }
         }
     }
@@ -263,6 +263,23 @@ class DayMatterWidgetProvider : AppWidgetProvider() {
             }
         }
 
+        fun refreshToNearestAndUpdate(context: Context) {
+            val appContext = context.applicationContext
+            val manager = AppWidgetManager.getInstance(appContext)
+            val component = ComponentName(appContext, DayMatterWidgetProvider::class.java)
+            val ids = manager.getAppWidgetIds(component)
+            if (ids.isEmpty()) {
+                cancelDailyRefresh(appContext)
+                return
+            }
+
+            val provider = DayMatterWidgetProvider()
+            ids.forEach { widgetId ->
+                provider.resetWidgetSelection(appContext, widgetId)
+            }
+            provider.onUpdate(appContext, manager, ids)
+        }
+
         fun pinEventToWidget(context: Context, eventId: Long) {
             DayMatterWidgetProvider().saveSelectionForAllWidgets(context, eventId)
             requestUpdate(context)
@@ -284,7 +301,6 @@ class DayMatterWidgetProvider : AppWidgetProvider() {
             val triggerAt = LocalDate.now()
                 .plusDays(1)
                 .atStartOfDay(ZoneId.systemDefault())
-                .plusMinutes(1)
                 .toInstant()
                 .toEpochMilli()
             val alarmManager = appContext.getSystemService(AlarmManager::class.java)

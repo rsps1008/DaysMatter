@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.rsps1008.daysmatter.widget.DayMatterWidgetProvider
 import com.rsps1008.daysmatter.ui.UiText
 
 class MainActivity : ComponentActivity() {
@@ -102,6 +103,7 @@ class MainActivity : ComponentActivity() {
             val observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) {
                     requestNotificationPermissionIfNeeded()
+                    DayMatterWidgetProvider.refreshToNearestAndUpdate(context.applicationContext)
                 }
             }
             lifecycleOwner.lifecycle.addObserver(observer)
