@@ -26,11 +26,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.lazy.LazyColumn
@@ -61,6 +63,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -825,6 +828,7 @@ private fun EventEditorDialog(
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun SettingsDialog(
     onDismiss: () -> Unit,
     onImport: () -> Unit,
@@ -833,11 +837,44 @@ private fun SettingsDialog(
     onDriveRestore: () -> Unit,
     onDeleteAll: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val scrollState = rememberScrollState()
+    val initialAppearance = remember(context) { com.rsps1008.daysmatter.widget.WidgetAppearanceStore.load(context) }
+    var backgroundTransparency by rememberSaveable { mutableStateOf(initialAppearance.backgroundTransparencyPercent.toFloat()) }
+    var accentColor by rememberSaveable { mutableStateOf(initialAppearance.accentColor) }
+    val colorOptions = remember {
+        listOf(
+            WidgetColorOption(UiText.widgetColorDefault(), 0xFF404040.toInt()),
+            WidgetColorOption(UiText.widgetColorRed(), 0xFFFF3333.toInt()),
+            WidgetColorOption(UiText.widgetColorBlue(), 0xFF4EA1FF.toInt()),
+            WidgetColorOption(UiText.widgetColorGreen(), 0xFF38C172.toInt()),
+            WidgetColorOption(UiText.widgetColorOrange(), 0xFFF7B32B.toInt()),
+            WidgetColorOption(UiText.widgetColorPurple(), 0xFFB46BFF.toInt()),
+        )
+    }
+
+    fun applyWidgetAppearance() {
+        com.rsps1008.daysmatter.widget.WidgetAppearanceStore.save(
+            context,
+            com.rsps1008.daysmatter.widget.WidgetAppearance(
+                backgroundTransparencyPercent = backgroundTransparency.toInt(),
+                accentColor = accentColor,
+            ),
+        )
+        com.rsps1008.daysmatter.widget.DayMatterWidgetProvider.requestUpdate(context.applicationContext)
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(UiText.settings()) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 520.dp)
+                    .verticalScroll(scrollState),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
                 Surface(
                     tonalElevation = 2.dp,
                     shape = RoundedCornerShape(20.dp),
@@ -847,6 +884,8 @@ private fun SettingsDialog(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        Text(UiText.backupRestore(), fontWeight = FontWeight.Bold)
+
                         Text(UiText.localData(), fontWeight = FontWeight.Bold)
                         Text(
                             UiText.localDataDescription(),
@@ -865,18 +904,9 @@ private fun SettingsDialog(
                         ) {
                             Text(UiText.deleteAllData())
                         }
-                    }
-                }
 
-                Surface(
-                    tonalElevation = 2.dp,
-                    shape = RoundedCornerShape(20.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
+                        Divider()
+
                         Text(UiText.googleDrive(), fontWeight = FontWeight.Bold)
                         Text(
                             UiText.googleDriveDescription(),
@@ -891,10 +921,179 @@ private fun SettingsDialog(
                         }
                     }
                 }
+
+                Surface(
+                    tonalElevation = 2.dp,
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(UiText.widgetSettings(), fontWeight = FontWeight.Bold)
+                        Text(
+                            UiText.widgetSettingsDescription(),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(UiText.widgetPreview(), fontWeight = FontWeight.Bold)
+                                WidgetAppearancePreview(
+                                    backgroundTransparency = backgroundTransparency.toInt(),
+                                    accentColor = accentColor,
+                                )
+                            }
+                        }
+
+                        Text(
+                            "${UiText.widgetTransparency()} ${backgroundTransparency.toInt()}%",
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Slider(
+                            value = backgroundTransparency,
+                            onValueChange = {
+                                backgroundTransparency = it
+                                applyWidgetAppearance()
+                            },
+                            valueRange = 0f..100f,
+                        )
+
+                        Text(UiText.widgetColor(), fontWeight = FontWeight.Bold)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            colorOptions.forEach { option ->
+                                WidgetColorSwatch(
+                                    option = option,
+                                    selected = accentColor == option.color,
+                                    onClick = {
+                                        accentColor = option.color
+                                        applyWidgetAppearance()
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
             TextButton(onClick = onDismiss) { Text(UiText.close()) }
         }
     )
+}
+
+private data class WidgetColorOption(
+    val label: String,
+    val color: Int,
+)
+
+@Composable
+private fun WidgetColorSwatch(
+    option: WidgetColorOption,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(14.dp)
+    val borderColor = if (selected) Color.White else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.width(58.dp),
+    ) {
+        Surface(
+            shape = shape,
+            tonalElevation = if (selected) 6.dp else 1.dp,
+            shadowElevation = if (selected) 4.dp else 0.dp,
+            color = Color(option.color),
+            border = androidx.compose.foundation.BorderStroke(2.dp, borderColor),
+            modifier = Modifier
+                .size(42.dp)
+                .clickable(onClick = onClick),
+        ) {}
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            option.label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun WidgetAppearancePreview(
+    backgroundTransparency: Int,
+    accentColor: Int,
+) {
+    val backgroundAlpha = ((100 - backgroundTransparency.coerceIn(0, 100)) * 255 / 100)
+        .coerceIn(0, 255)
+    val backgroundColor = Color(accentColor).copy(alpha = backgroundAlpha / 255f)
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = backgroundColor,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xFFFF3333).copy(alpha = 0.18f),
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text("24", color = Color(0xFFFF3333), fontWeight = FontWeight.Bold)
+                    Text("日", color = Color(0x993A3A3A), fontWeight = FontWeight.Bold)
+                }
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "今天是範例事件",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color(0xE62C3442),
+                    ) {
+                        Text(
+                            "生日",
+                            color = Color(0xFFD9E2F2),
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    "2026/05/24 星期日",
+                    color = Color(0xFFF1F5F9),
+                    maxLines = 1,
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Column(horizontalAlignment = Alignment.End) {
+                Text("18", color = Color(0xFFFF3333), fontWeight = FontWeight.Bold)
+                Text("天", color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
 }

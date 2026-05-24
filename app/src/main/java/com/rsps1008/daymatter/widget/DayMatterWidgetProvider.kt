@@ -8,6 +8,11 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
 import android.widget.RemoteViews
 import com.rsps1008.daysmatter.MainActivity
 import com.rsps1008.daysmatter.R
@@ -68,7 +73,15 @@ class DayMatterWidgetProvider : AppWidgetProvider() {
 
     private fun updateWidget(context: Context, manager: AppWidgetManager, widgetId: Int) {
         val remoteViews = RemoteViews(context.packageName, R.layout.widget_daymatter)
+        val appearance = WidgetAppearanceStore.load(context)
+        val backgroundColor = WidgetAppearanceStore.backgroundColor(appearance)
+        val titleColor = Color.WHITE
+        val subtitleColor = Color.parseColor("#F1F5F9")
+        val categoryTextColor = Color.parseColor("#D9E2F2")
+        val iconDayColor = Color.parseColor("#993A3A3A")
+        val countdownNumberColor = Color.parseColor("#FF3333")
         val event = resolveCurrentEvent(context, widgetId)
+        remoteViews.setImageViewBitmap(R.id.widgetBackground, roundedBackgroundBitmap(context, backgroundColor))
         if (event == null) {
             remoteViews.setTextViewText(R.id.widgetTitle, UiText.widgetEmptyTitle())
             remoteViews.setTextViewText(R.id.widgetCategory, UiText.widgetEmptyCategory())
@@ -89,6 +102,12 @@ class DayMatterWidgetProvider : AppWidgetProvider() {
             remoteViews.setTextViewText(R.id.widgetCountdownNumber, countNumber)
             remoteViews.setTextViewText(R.id.widgetCountdownUnit, UiText.widgetUnit(countdown.days))
         }
+        remoteViews.setTextColor(R.id.widgetTitle, titleColor)
+        remoteViews.setTextColor(R.id.widgetSubtitle, subtitleColor)
+        remoteViews.setTextColor(R.id.widgetCategory, categoryTextColor)
+        remoteViews.setTextColor(R.id.widgetIconDay, iconDayColor)
+        remoteViews.setTextColor(R.id.widgetCountdownNumber, countdownNumberColor)
+        remoteViews.setTextColor(R.id.widgetCountdownUnit, Color.WHITE)
         val launchIntent = PendingIntent.getActivity(
             context,
             0,
@@ -134,6 +153,20 @@ class DayMatterWidgetProvider : AppWidgetProvider() {
             resetIntent
         )
         manager.updateAppWidget(widgetId, remoteViews)
+    }
+
+    private fun roundedBackgroundBitmap(context: Context, color: Int): Bitmap {
+        val density = context.resources.displayMetrics.density
+        val width = (320 * density).toInt().coerceAtLeast(320)
+        val height = (96 * density).toInt().coerceAtLeast(96)
+        val radius = 18f * density
+        return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { bitmap ->
+            val canvas = Canvas(bitmap)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.color = color
+            }
+            canvas.drawRoundRect(RectF(0f, 0f, width.toFloat(), height.toFloat()), radius, radius, paint)
+        }
     }
 
     private fun resolveCurrentEvent(context: Context, widgetId: Int): EventItem? {
