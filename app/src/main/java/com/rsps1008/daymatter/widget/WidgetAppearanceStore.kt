@@ -9,6 +9,7 @@ data class WidgetAppearance(
     val category: String? = null,
     val fixedEventId: Long = 0L,
     val textScalePercent: Int = 100,
+    val photoVersion: Long = 0L,
 )
 
 object WidgetAppearanceStore {
@@ -28,6 +29,7 @@ object WidgetAppearanceStore {
             category = prefs.getString("category", null),
             fixedEventId = prefs.getLong("fixed_event", 0L),
             textScalePercent = prefs.getInt("text_scale", 100).coerceIn(85, 115),
+            photoVersion = prefs.getLong("photo_version", 0L),
         )
     }
 
@@ -39,6 +41,7 @@ object WidgetAppearanceStore {
             .putString("category", appearance.category)
             .putLong("fixed_event", appearance.fixedEventId)
             .putInt("text_scale", appearance.textScalePercent)
+            .putLong("photo_version", appearance.photoVersion)
             .apply()
     }
 

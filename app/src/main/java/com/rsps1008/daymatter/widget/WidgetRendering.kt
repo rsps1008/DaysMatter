@@ -3,9 +3,13 @@ package com.rsps1008.daysmatter.widget
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.BitmapFactory
+import android.graphics.BitmapShader
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.Shader
 import android.util.TypedValue
 import android.widget.RemoteViews
 import com.rsps1008.daysmatter.R
@@ -77,17 +81,28 @@ internal fun createWidgetViews(
     return remoteViews
 }
 
-internal fun createWidgetBackground(context: Context, color: Int): Bitmap {
+internal fun createWidgetBackground(context: Context, color: Int, photoVersion: Long = 0L): Bitmap {
     val density = context.resources.displayMetrics.density
     val width = (320 * density).toInt().coerceAtLeast(320)
     val height = (96 * density).toInt().coerceAtLeast(96)
     val radius = 18f * density
     return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { bitmap ->
         val canvas = Canvas(bitmap)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.color = color
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val photo = if (photoVersion != 0L) BitmapFactory.decodeFile(widgetPhotoFile(context).path) else null
+        if (photo != null) {
+            val scale = maxOf(width.toFloat() / photo.width, height.toFloat() / photo.height)
+            val matrix = Matrix().apply {
+                setScale(scale, scale)
+                postTranslate((width - photo.width * scale) / 2f, (height - photo.height * scale) / 2f)
+            }
+            paint.shader = BitmapShader(photo, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply { setLocalMatrix(matrix) }
+            paint.alpha = Color.alpha(color)
+        } else {
+            paint.color = color
         }
         canvas.drawRoundRect(RectF(0f, 0f, width.toFloat(), height.toFloat()), radius, radius, paint)
+        photo?.recycle()
     }
 }
 

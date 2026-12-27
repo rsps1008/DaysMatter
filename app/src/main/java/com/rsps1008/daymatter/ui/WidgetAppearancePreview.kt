@@ -90,7 +90,9 @@ internal fun WidgetAppearancePreview(
 ) {
     val context = LocalContext.current
     val color = WidgetAppearanceStore.backgroundColor(appearance)
-    val background = remember(context, color) { createWidgetBackground(context, color) }
+    val background = remember(context, color, appearance.photoVersion) {
+        createWidgetBackground(context, color, appearance.photoVersion)
+    }
     val views = remember(context, appearance, background, event, today) {
         createWidgetViews(context, appearance, background, event, today)
     }

@@ -129,6 +129,10 @@ object UiText {
     fun widgetColorBrightness(percent: Int): String = text("亮度 $percent%", "Brightness $percent%")
     fun widgetHexColor(): String = text("色碼（#RRGGBB）", "Hex color (#RRGGBB)")
     fun widgetPreview(): String = text("預覽", "Preview")
+    fun widgetPhoto(): String = text("照片背景", "Photo background")
+    fun widgetChoosePhoto(): String = text("選擇照片", "Choose photo")
+    fun widgetRemovePhoto(): String = text("移除照片", "Remove photo")
+    fun widgetPhotoError(): String = text("無法讀取照片，請重新選擇", "Could not load photo. Please try again.")
     fun close(): String = text("關閉", "Close")
 
     fun reminderChannelName(): String = text("倒數日提醒", "DayMatter reminders")

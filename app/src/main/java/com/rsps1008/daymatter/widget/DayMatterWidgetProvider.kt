@@ -58,7 +58,7 @@ class DayMatterWidgetProvider : AppWidgetProvider() {
         val today = LocalDate.now()
         val appearance = WidgetAppearanceStore.load(context)
         val events = widgetEvents(appearance, today)
-        val background = createWidgetBackground(context, WidgetAppearanceStore.backgroundColor(appearance))
+        val background = createWidgetBackground(context, WidgetAppearanceStore.backgroundColor(appearance), appearance.photoVersion)
         ids.forEach { id ->
             val selectedId = preferences(context).getLong(selectionKey(id), 0L)
             val currentIndex = events.indexOfFirst { it.first.id == selectedId }

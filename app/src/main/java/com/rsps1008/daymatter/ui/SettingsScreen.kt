@@ -2,6 +2,9 @@ package com.rsps1008.daysmatter.ui
 
 import android.text.format.DateFormat
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,6 +52,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -67,6 +71,12 @@ import com.rsps1008.daysmatter.drive.DriveAutoBackupJob
 import com.rsps1008.daysmatter.widget.WidgetAppearance
 import com.rsps1008.daysmatter.widget.WidgetAppearanceStore
 import com.rsps1008.daysmatter.widget.widgetCandidates
+import com.rsps1008.daysmatter.widget.saveWidgetPhoto
+import com.rsps1008.daysmatter.widget.widgetPhotoFile
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import android.widget.Toast
 import java.time.LocalDate
 import java.util.Date
 import kotlin.math.roundToInt
@@ -264,6 +274,9 @@ private fun WidgetSettings(
     var category by rememberSaveable { mutableStateOf(initial.category) }
     var fixedEvent by rememberSaveable { mutableStateOf(initial.fixedEventId) }
     var textScale by rememberSaveable { mutableFloatStateOf(initial.textScalePercent.toFloat()) }
+    var photoVersion by rememberSaveable { mutableStateOf(initial.photoVersion) }
+    var photoLoading by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     var showColorPicker by rememberSaveable { mutableStateOf(false) }
     val colorOptions = listOf(
         WidgetColorOption(UiText.widgetColorDefault(), 0xFF404040.toInt()),
@@ -280,9 +293,27 @@ private fun WidgetSettings(
         category = category,
         fixedEventId = fixedEvent,
         textScalePercent = textScale.roundToInt(),
+        photoVersion = photoVersion,
     )
 
     fun applyAppearance() = onAppearanceChanged(appearance())
+
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null && !photoLoading) {
+            photoLoading = true
+            scope.launch {
+                val result = runCatching { withContext(Dispatchers.IO) { saveWidgetPhoto(context, uri) } }
+                photoLoading = false
+                result.onSuccess {
+                    photoVersion = System.currentTimeMillis().coerceAtLeast(1L)
+                    applyAppearance()
+                }.onFailure {
+                    if (it is kotlinx.coroutines.CancellationException) throw it
+                    Toast.makeText(context, UiText.widgetPhotoError(), Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
 
     val previewEvent = remember(events, category, fixedEvent) {
         widgetCandidates(events, appearance()).firstOrNull()
@@ -296,6 +327,25 @@ private fun WidgetSettings(
         ) {
             Text(UiText.widgetPreview(), style = MaterialTheme.typography.titleMedium)
             WidgetAppearancePreview(appearance(), previewEvent, today, previewSize)
+        }
+    }
+    SettingsPanel {
+        SettingsRow(
+            title = UiText.widgetPhoto(),
+            summary = UiText.widgetChoosePhoto(),
+            onClick = {
+                if (!photoLoading) photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            },
+        )
+        if (photoVersion != 0L) {
+            HorizontalDivider()
+            SettingsRow(UiText.widgetRemovePhoto(), onClick = {
+                if (!photoLoading) {
+                    photoVersion = 0L
+                    applyAppearance()
+                    widgetPhotoFile(context).delete()
+                }
+            })
         }
     }
     SettingsPanel {
