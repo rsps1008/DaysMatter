@@ -4,6 +4,14 @@ plugins {
 }
 
 android {
+    signingConfigs {
+        create("prod") {
+            storeFile = file("E:\\Google雲端硬碟\\資料\\3C類相關\\ANDROID_KEY\\stockify.jks")
+            storePassword = "a8121860"
+            keyAlias = "key"
+            keyPassword = "a8121860"
+        }
+    }
     namespace = "com.rsps1008.daysmatter"
     compileSdk {
         version = release(36) {
@@ -27,11 +35,14 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            signingConfig = signingConfigs.getByName("prod")
+            isDebuggable = false
         }
     }
     compileOptions {

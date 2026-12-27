@@ -12,6 +12,7 @@ import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.result.IntentSenderRequest
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -37,6 +38,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
@@ -46,9 +51,6 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -63,8 +65,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
@@ -79,6 +79,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -119,7 +120,7 @@ import android.content.BroadcastReceiver
 import android.content.IntentFilter
 import java.time.ZonedDateTime
 import java.time.Duration
-import com.rsps1008.daysmatter.drive.DriveAutoBackupJob
+import com.rsps1008.daysmatter.widget.WidgetAppearanceStore
 import com.rsps1008.daysmatter.widget.DayMatterWidgetProvider
 import java.time.LocalDate
 import java.time.LocalTime
@@ -162,7 +163,6 @@ fun DayMatterApp(
     var query by rememberSaveable { mutableStateOf("") }
     var showPast by rememberSaveable { mutableStateOf(true) }
     var showDeletePastConfirm by rememberSaveable { mutableStateOf(false) }
-    var filter by rememberSaveable { mutableStateOf(CategoryFilter.ALL) }
     var editorTarget by remember { mutableStateOf<EventItem?>(null) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var pendingImportCsv by remember { mutableStateOf<String?>(null) }
@@ -268,98 +268,148 @@ fun DayMatterApp(
 
     val targets = remember(events, today) { CountdownLogic.sortedTargets(events, today) }
     val pastCount = remember(targets, today) { targets.count { it.second.isBefore(today) } }
-    val (upcoming, past) = remember(targets, today, filter, query) {
-        targets.filter { (event, _) ->
-            filter.matches(event.category) && event.title.contains(query.trim(), ignoreCase = true)
-        }.partition { !it.second.isBefore(today) }
-    }
+    val categoryPager = rememberPagerState { CategoryFilter.entries.size }
+    val categoryPageStates = rememberSaveableStateHolder()
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            UiText.appTitle(),
-                            fontWeight = FontWeight.Bold,
-                            style = MaterialTheme.typography.titleLarge,
-                        )
-                        Text(
-                            UiText.eventsCount(events.size),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { showSettings = true }) {
-                        Icon(Icons.Default.Settings, contentDescription = UiText.settings())
+    if (showSettings) {
+        SettingsScreen(
+            widgetEvents = targets.filter { (event, target) -> event.showInWidget && !target.isBefore(today) },
+            today = today,
+            snackbarHostState = snackbarHostState,
+            onWidgetAppearanceChanged = { appearance ->
+                WidgetAppearanceStore.save(context, appearance)
+                scope.launch(Dispatchers.IO) {
+                    runCatching {
+                        DayMatterRepository.awaitLoaded()
+                        DayMatterWidgetProvider.requestUpdate(context.applicationContext)
+                    }.onFailure { error ->
+                        if (error is kotlinx.coroutines.CancellationException) throw error
+                        android.util.Log.e("DayMatter", "Could not update Widget", error)
                     }
                 }
-            )
-        },
-        floatingActionButton = {
-            FloatingActionButton(onClick = { if (loaded) editorTarget = EventItem(title = "", category = EventCategory.OTHER, date = today) }) {
-                Icon(Icons.Default.Add, contentDescription = UiText.addEvent())
-            }
-        },
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-    ) { padding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .background(
-                    Brush.verticalGradient(
-                    listOf(
-                        MaterialTheme.colorScheme.background,
-                        Color(0xFF12203A),
-                        )
-                    )
+            },
+            onDeleteExpired = if (pastCount > 0) {
+                { showDeletePastConfirm = true }
+            } else null,
+            onDismiss = { showSettings = false },
+            onImport = { importLauncher.launch(arrayOf("text/*")) },
+            onExport = { exportLauncher.launch("daymatter-${LocalDate.now()}.csv") },
+            onDriveBackup = { startDriveAction(DriveAction.BACKUP) },
+            onDriveRestore = { showDriveRestoreModeDialog = true },
+            onDeleteAll = { showClearAllConfirm = true },
+        )
+    } else {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                UiText.appTitle(),
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.titleLarge,
+                            )
+                            Text(
+                                UiText.eventsCount(events.size),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    },
+                    actions = {
+                        IconButton(onClick = { showSettings = true }) {
+                            Icon(Icons.Default.Settings, contentDescription = UiText.settings())
+                        }
+                    }
                 )
-        ) {
-            Column(
+            },
+            floatingActionButton = {
+                FloatingActionButton(onClick = { if (loaded) editorTarget = EventItem(title = "", category = EventCategory.OTHER, date = today) }) {
+                    Icon(Icons.Default.Add, contentDescription = UiText.addEvent())
+                }
+            },
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+        ) { padding ->
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
-            ) {
-                CategoryTabs(selected = filter, onSelected = { filter = it })
-
-                Spacer(modifier = Modifier.height(8.dp))
-                if (loaded && events.isNotEmpty()) {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        label = { Text(UiText.searchEvents()) },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
+                    .padding(padding)
+                    .background(
+                        Brush.verticalGradient(
+                        listOf(
+                            MaterialTheme.colorScheme.background,
+                            Color(0xFF12203A),
+                            )
+                        )
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
-                }
-                when {
-                    loadFailed -> Text(UiText.storageError())
-                    !loaded -> Text(UiText.loadingEvents())
-                    events.isEmpty() -> EmptyState()
-                    upcoming.isEmpty() && past.isEmpty() -> Text(UiText.noMatchingEvents())
-                    else -> LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = 80.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        items(upcoming, key = { it.first.id }) { (event, target) ->
-                            CountdownRow(event, target, today) { editorTarget = event }
-                        }
-                        if (past.isNotEmpty()) {
-                            item(key = "past") {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    TextButton(onClick = { showPast = !showPast }) {
-                                        Text((if (showPast) "▾ " else "▸ ") + UiText.pastEvents(past.size))
-                                    }
-                                }
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(top = 12.dp),
+                ) {
+                    CategoryTabs(
+                        selected = CategoryFilter.entries[categoryPager.currentPage],
+                        onSelected = { category ->
+                            scope.launch { categoryPager.animateScrollToPage(category.ordinal) }
+                        },
+                        modifier = Modifier.padding(horizontal = 20.dp),
+                    )
+                    categoryPageStates.SaveableStateProvider("categoryPages") {
+                        HorizontalPager(
+                            state = categoryPager,
+                            modifier = Modifier.fillMaxSize(),
+                        ) { page ->
+                            val category = CategoryFilter.entries[page]
+                            val (upcoming, past) = remember(targets, today, category, query) {
+                                val search = query.trim()
+                                targets.filter { (event, _) ->
+                                    category.matches(event.category) && event.title.contains(search, ignoreCase = true)
+                                }.partition { !it.second.isBefore(today) }
                             }
-                            if (showPast) {
-                                items(past, key = { it.first.id }) { (event, target) ->
-                                    CountdownRow(event, target, today) { editorTarget = event }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(start = 20.dp, top = 8.dp, end = 20.dp, bottom = 12.dp),
+                            ) {
+                                if (loaded && events.isNotEmpty()) {
+                                    OutlinedTextField(
+                                        value = query,
+                                        onValueChange = { query = it },
+                                        label = { Text(UiText.searchEvents()) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        singleLine = true,
+                                    )
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                }
+                                when {
+                                    loadFailed -> Text(UiText.storageError())
+                                    !loaded -> Text(UiText.loadingEvents())
+                                    events.isEmpty() -> EmptyState()
+                                    upcoming.isEmpty() && past.isEmpty() -> Text(UiText.noMatchingEvents())
+                                    else -> LazyColumn(
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentPadding = PaddingValues(bottom = 80.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        items(upcoming, key = { it.first.id }) { (event, target) ->
+                                            CountdownRow(event, target, today) { editorTarget = event }
+                                        }
+                                        if (past.isNotEmpty()) {
+                                            item(key = "past") {
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    TextButton(onClick = { showPast = !showPast }) {
+                                                        Text((if (showPast) "▾ " else "▸ ") + UiText.pastEvents(past.size))
+                                                    }
+                                                }
+                                            }
+                                            if (showPast) {
+                                                items(past, key = { it.first.id }) { (event, target) ->
+                                                    CountdownRow(event, target, today) { editorTarget = event }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -394,36 +444,6 @@ fun DayMatterApp(
                         if (result == SnackbarResult.ActionPerformed) viewModel.save(deleted.copy(id = 0L))
                     }.onFailure(::reportStorageFailure)
                 }
-            }
-        )
-    }
-
-    if (showSettings) {
-        SettingsDialog(
-            widgetEvents = events.filter { it.showInWidget && !CountdownLogic.resolveTargetDate(it, today).isBefore(today) },
-            onDeleteExpired = if (pastCount > 0) {
-                { showSettings = false; showDeletePastConfirm = true }
-            } else null,
-            onDismiss = { showSettings = false },
-            onImport = {
-                showSettings = false
-                importLauncher.launch(arrayOf("text/*"))
-            },
-            onExport = {
-                showSettings = false
-                exportLauncher.launch("daymatter-${LocalDate.now()}.csv")
-            },
-            onDriveBackup = {
-                showSettings = false
-                startDriveAction(DriveAction.BACKUP)
-            },
-            onDriveRestore = {
-                showSettings = false
-                showDriveRestoreModeDialog = true
-            },
-            onDeleteAll = {
-                showSettings = false
-                showClearAllConfirm = true
             }
         )
     }
@@ -628,18 +648,29 @@ private tailrec fun Context.findActivity(): Activity? {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun CategoryTabs(selected: CategoryFilter, onSelected: (CategoryFilter) -> Unit) {
+private fun CategoryTabs(
+    selected: CategoryFilter,
+    onSelected: (CategoryFilter) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val scrollState = rememberScrollState()
     Row(
-        modifier = Modifier
-            .horizontalScroll(scrollState)
-            .fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(scrollState),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         CategoryFilter.entries.forEach { item ->
+            val requester = remember { BringIntoViewRequester() }
+            val isSelected = selected == item
+            LaunchedEffect(isSelected) {
+                if (isSelected) requester.bringIntoView()
+            }
             FilterChip(
-                selected = selected == item,
+                modifier = Modifier.bringIntoViewRequester(requester),
+                selected = isSelected,
                 onClick = { onSelected(item) },
                 label = { Text(item.label, style = MaterialTheme.typography.bodyMedium) },
             )
@@ -893,359 +924,4 @@ private fun EventEditorDialog(
             }
         }
     )
-}
-
-@Composable
-@OptIn(ExperimentalLayoutApi::class)
-private fun SettingsDialog(
-    widgetEvents: List<EventItem>,
-    onDeleteExpired: (() -> Unit)?,
-    onDismiss: () -> Unit,
-    onImport: () -> Unit,
-    onExport: () -> Unit,
-    onDriveBackup: () -> Unit,
-    onDriveRestore: () -> Unit,
-    onDeleteAll: () -> Unit,
-) {
-    val context = LocalContext.current
-    val scrollState = rememberScrollState()
-    val initialAppearance = remember(context) { com.rsps1008.daysmatter.widget.WidgetAppearanceStore.load(context) }
-    var backgroundTransparency by rememberSaveable { mutableStateOf(initialAppearance.backgroundTransparencyPercent.toFloat()) }
-    var accentColor by rememberSaveable { mutableStateOf(initialAppearance.accentColor) }
-    var widgetCategory by rememberSaveable { mutableStateOf(initialAppearance.category) }
-    var fixedEvent by rememberSaveable { mutableStateOf(initialAppearance.fixedEventId) }
-    var textScale by rememberSaveable { mutableStateOf(initialAppearance.textScalePercent.toFloat()) }
-    val settingsScope = rememberCoroutineScope()
-    var autoBackup by remember { mutableStateOf(DriveAutoBackupJob.isEnabled(context)) }
-    var scheduleFailed by remember { mutableStateOf(false) }
-    val driveStatus by DriveAutoBackupJob.status.collectAsStateWithLifecycle()
-    val colorOptions = remember {
-        listOf(
-            WidgetColorOption(UiText.widgetColorDefault(), 0xFF404040.toInt()),
-            WidgetColorOption(UiText.widgetColorRed(), 0xFFFF3333.toInt()),
-            WidgetColorOption(UiText.widgetColorBlue(), 0xFF4EA1FF.toInt()),
-            WidgetColorOption(UiText.widgetColorGreen(), 0xFF38C172.toInt()),
-            WidgetColorOption(UiText.widgetColorOrange(), 0xFFF7B32B.toInt()),
-            WidgetColorOption(UiText.widgetColorPurple(), 0xFFB46BFF.toInt()),
-        )
-    }
-
-    fun applyWidgetAppearance() {
-        com.rsps1008.daysmatter.widget.WidgetAppearanceStore.save(
-            context,
-            com.rsps1008.daysmatter.widget.WidgetAppearance(
-                backgroundTransparencyPercent = backgroundTransparency.toInt(),
-                accentColor = accentColor,
-                category = widgetCategory,
-                fixedEventId = fixedEvent,
-                textScalePercent = textScale.toInt(),
-            ),
-        )
-        settingsScope.launch(Dispatchers.IO) {
-            runCatching {
-                DayMatterRepository.awaitLoaded()
-                DayMatterWidgetProvider.requestUpdate(context.applicationContext)
-            }.onFailure { android.util.Log.e("DayMatter", "Could not update Widget", it) }
-        }
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(UiText.settings()) },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 520.dp)
-                    .verticalScroll(scrollState),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                Surface(
-                    tonalElevation = 2.dp,
-                    shape = RoundedCornerShape(20.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Text(UiText.backupRestore(), fontWeight = FontWeight.Bold)
-
-                        Text(UiText.localData(), fontWeight = FontWeight.Bold)
-                        Text(
-                            UiText.localDataDescription(),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        FilledTonalButton(onClick = onImport, modifier = Modifier.fillMaxWidth()) {
-                            Text(UiText.importCsv())
-                        }
-                        Button(onClick = onExport, modifier = Modifier.fillMaxWidth()) {
-                            Text(UiText.exportCsv())
-                        }
-                        OutlinedButton(
-                            onClick = onDeleteAll,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(UiText.deleteAllData())
-                        }
-
-                        if (onDeleteExpired != null) {
-                            OutlinedButton(onClick = onDeleteExpired, modifier = Modifier.fillMaxWidth()) {
-                                Text(UiText.deleteExpired())
-                            }
-                        }
-
-                        HorizontalDivider()
-
-                        Text(UiText.googleDrive(), fontWeight = FontWeight.Bold)
-                        Text(
-                            UiText.googleDriveDescription(),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        FilledTonalButton(onClick = onDriveBackup, modifier = Modifier.fillMaxWidth()) {
-                            Text(UiText.googleDriveBackup())
-                        }
-                        Button(onClick = onDriveRestore, modifier = Modifier.fillMaxWidth()) {
-                            Text(UiText.googleDriveRestore())
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(UiText.autoBackup(), modifier = Modifier.weight(1f))
-                            Switch(checked = autoBackup, onCheckedChange = { enabled ->
-                                scheduleFailed = !DriveAutoBackupJob.setEnabled(context, enabled)
-                                autoBackup = DriveAutoBackupJob.isEnabled(context)
-                            })
-                        }
-                        Text(UiText.autoBackupHint(), style = MaterialTheme.typography.bodySmall)
-                        val last = driveStatus.lastSuccess
-                        Text(if (last == 0L) UiText.noBackupYet() else UiText.lastBackup(
-                            android.text.format.DateFormat.getMediumDateFormat(context).format(java.util.Date(last)) +
-                                " " + android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(last)),
-                        ))
-                        if (scheduleFailed) Text(UiText.autoBackupScheduleFailed())
-                        if (autoBackup && driveStatus.failed) Text(UiText.autoBackupRetry())
-
-                    }
-                }
-
-                Surface(
-                    tonalElevation = 2.dp,
-                    shape = RoundedCornerShape(20.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Text(UiText.widgetSettings(), fontWeight = FontWeight.Bold)
-                        WidgetChoice(
-                            label = UiText.widgetCategoryFilter(),
-                            current = EventCategory.entries.firstOrNull { it.name == widgetCategory }?.label
-                                ?: UiText.allCategories(),
-                            options = listOf(null to UiText.allCategories()) +
-                                EventCategory.entries.map { it.name to it.label },
-                            onSelected = { widgetCategory = it; applyWidgetAppearance() },
-                        )
-                        WidgetChoice(
-                            label = UiText.widgetFixed(),
-                            current = widgetEvents.firstOrNull { it.id == fixedEvent }?.title ?: UiText.widgetNoFixed(),
-                            options = listOf(0L to UiText.widgetNoFixed()) + widgetEvents.map { it.id to it.title },
-                            onSelected = { fixedEvent = it; applyWidgetAppearance() },
-                        )
-                        Text(UiText.widgetTextSize(textScale.toInt()), fontWeight = FontWeight.Bold)
-                        Slider(
-                            value = textScale,
-                            onValueChange = { textScale = it },
-                            onValueChangeFinished = { applyWidgetAppearance() },
-                            valueRange = 85f..115f,
-                            steps = 5,
-                        )
-
-                        Text(
-                            UiText.widgetSettingsDescription(),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text(UiText.widgetPreview(), fontWeight = FontWeight.Bold)
-                                WidgetAppearancePreview(
-                                    backgroundTransparency = backgroundTransparency.toInt(),
-                                    accentColor = accentColor,
-                                    textScale = textScale / 100f,
-                                )
-                            }
-                        }
-
-                        Text(
-                            "${UiText.widgetTransparency()} ${backgroundTransparency.toInt()}%",
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Slider(
-                            value = backgroundTransparency,
-                            onValueChange = { backgroundTransparency = it },
-                            onValueChangeFinished = { applyWidgetAppearance() },
-                            valueRange = 0f..100f,
-                        )
-
-                        Text(UiText.widgetColor(), fontWeight = FontWeight.Bold)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            colorOptions.forEach { option ->
-                                WidgetColorSwatch(
-                                    option = option,
-                                    selected = accentColor == option.color,
-                                    onClick = {
-                                        accentColor = option.color
-                                        applyWidgetAppearance()
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text(UiText.close()) }
-        }
-    )
-}
-
-@Composable
-private fun <T> WidgetChoice(label: String, current: String, options: List<Pair<T, String>>, onSelected: (T) -> Unit) {
-    var expanded by remember { mutableStateOf(false) }
-    Text(label, fontWeight = FontWeight.Bold)
-    Box {
-        OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
-            Text(current, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            options.forEach { (value, title) ->
-                DropdownMenuItem(text = { Text(title) }, onClick = {
-                    expanded = false
-                    onSelected(value)
-                })
-            }
-        }
-    }
-}
-
-private data class WidgetColorOption(
-    val label: String,
-    val color: Int,
-)
-
-@Composable
-private fun WidgetColorSwatch(
-    option: WidgetColorOption,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    val shape = RoundedCornerShape(14.dp)
-    val borderColor = if (selected) Color.White else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.width(58.dp),
-    ) {
-        Surface(
-            shape = shape,
-            tonalElevation = if (selected) 6.dp else 1.dp,
-            shadowElevation = if (selected) 4.dp else 0.dp,
-            color = Color(option.color),
-            border = androidx.compose.foundation.BorderStroke(2.dp, borderColor),
-            modifier = Modifier
-                .size(42.dp)
-                .clickable(onClick = onClick),
-        ) {}
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            option.label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-        )
-    }
-}
-
-@Composable
-private fun WidgetAppearancePreview(
-    backgroundTransparency: Int,
-    accentColor: Int,
-    textScale: Float,
-) {
-    val backgroundAlpha = ((100 - backgroundTransparency.coerceIn(0, 100)) * 255 / 100)
-        .coerceIn(0, 255)
-    val backgroundColor = Color(accentColor).copy(alpha = backgroundAlpha / 255f)
-
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = backgroundColor,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = Color(0xFFFF3333).copy(alpha = 0.18f),
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text("24", color = Color(0xFFFF3333), fontWeight = FontWeight.Bold)
-                    Text("日", color = Color(0x993A3A3A), fontWeight = FontWeight.Bold)
-                }
-            }
-            Spacer(modifier = Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        UiText.sampleEvent(),
-                        fontSize = (16 * textScale).sp,
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = Color(0xE62C3442),
-                    ) {
-                        Text(
-                            EventCategory.BIRTHDAY.label,
-                            fontSize = (11 * textScale).sp,
-                            color = Color(0xFFD9E2F2),
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    "2026/05/24",
-                    fontSize = (13 * textScale).sp,
-                    color = Color(0xFFF1F5F9),
-                    maxLines = 1,
-                )
-            }
-            Spacer(modifier = Modifier.width(8.dp))
-            Column(horizontalAlignment = Alignment.End) {
-                Text("18", color = Color(0xFFFF3333), fontWeight = FontWeight.Bold, fontSize = (21 * textScale).sp)
-                Text(UiText.widgetUnit(18), color = Color.White, fontWeight = FontWeight.Bold, fontSize = (15 * textScale).sp)
-            }
-        }
-    }
 }

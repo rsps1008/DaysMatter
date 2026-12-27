@@ -9,23 +9,14 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.RectF
-import android.widget.RemoteViews
-import android.util.TypedValue
 import com.rsps1008.daysmatter.alarm.runInBackground
 import com.rsps1008.daysmatter.MainActivity
 import com.rsps1008.daysmatter.R
 import com.rsps1008.daysmatter.data.CountdownLogic
 import com.rsps1008.daysmatter.data.DayMatterRepository
 import com.rsps1008.daysmatter.data.EventItem
-import com.rsps1008.daysmatter.ui.UiText
 import java.time.LocalDate
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 
 class DayMatterWidgetProvider : AppWidgetProvider() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -67,7 +58,7 @@ class DayMatterWidgetProvider : AppWidgetProvider() {
         val today = LocalDate.now()
         val appearance = WidgetAppearanceStore.load(context)
         val events = widgetEvents(appearance, today)
-        val background = roundedBackgroundBitmap(context, WidgetAppearanceStore.backgroundColor(appearance))
+        val background = createWidgetBackground(context, WidgetAppearanceStore.backgroundColor(appearance))
         ids.forEach { id ->
             val selectedId = preferences(context).getLong(selectionKey(id), 0L)
             val currentIndex = events.indexOfFirst { it.first.id == selectedId }
@@ -97,47 +88,7 @@ class DayMatterWidgetProvider : AppWidgetProvider() {
         selected: Pair<EventItem, LocalDate>?,
         today: LocalDate,
     ) {
-        val remoteViews = RemoteViews(context.packageName, R.layout.widget_daymatter)
-        val scale = appearance.textScalePercent / 100f
-        fun textSize(id: Int, size: Float) = remoteViews.setTextViewTextSize(id, TypedValue.COMPLEX_UNIT_SP, size * scale)
-        textSize(R.id.widgetTitle, 16f)
-        textSize(R.id.widgetCategory, 11f)
-        textSize(R.id.widgetSubtitle, 13f)
-        textSize(R.id.widgetCountdownNumber, 21f)
-        textSize(R.id.widgetCountdownUnit, 15f)
-        val titleColor = Color.WHITE
-        val subtitleColor = Color.parseColor("#F1F5F9")
-        val categoryTextColor = Color.parseColor("#D9E2F2")
-        val iconDayColor = Color.parseColor("#993A3A3A")
-        val countdownNumberColor = Color.parseColor("#FF3333")
-        val event = selected?.first
-        remoteViews.setImageViewBitmap(R.id.widgetBackground, background)
-        if (event == null) {
-            remoteViews.setTextViewText(R.id.widgetTitle, UiText.widgetEmptyTitle())
-            remoteViews.setTextViewText(R.id.widgetCategory, UiText.widgetEmptyCategory())
-            remoteViews.setTextViewText(R.id.widgetSubtitle, UiText.widgetEmptySubtitle())
-            remoteViews.setTextViewText(R.id.widgetIconDay, "")
-            remoteViews.setTextViewText(R.id.widgetCountdownNumber, "0")
-            remoteViews.setTextViewText(R.id.widgetCountdownUnit, UiText.widgetUnit(0))
-        } else {
-            val countdown = CountdownLogic.resolveCountdown(event, today, selected.second)
-            val countNumber = when {
-                countdown.days == 0L -> "0"
-                else -> kotlin.math.abs(countdown.days).toString()
-            }
-            remoteViews.setTextViewText(R.id.widgetTitle, event.title)
-            remoteViews.setTextViewText(R.id.widgetCategory, event.category.label)
-            remoteViews.setTextViewText(R.id.widgetSubtitle, countdown.targetDate.format(widgetDateFormatter()))
-            remoteViews.setTextViewText(R.id.widgetIconDay, event.date.dayOfMonth.toString())
-            remoteViews.setTextViewText(R.id.widgetCountdownNumber, countNumber)
-            remoteViews.setTextViewText(R.id.widgetCountdownUnit, UiText.widgetUnit(countdown.days))
-        }
-        remoteViews.setTextColor(R.id.widgetTitle, titleColor)
-        remoteViews.setTextColor(R.id.widgetSubtitle, subtitleColor)
-        remoteViews.setTextColor(R.id.widgetCategory, categoryTextColor)
-        remoteViews.setTextColor(R.id.widgetIconDay, iconDayColor)
-        remoteViews.setTextColor(R.id.widgetCountdownNumber, countdownNumberColor)
-        remoteViews.setTextColor(R.id.widgetCountdownUnit, Color.WHITE)
+        val remoteViews = createWidgetViews(context, appearance, background, selected, today)
         val launchIntent = PendingIntent.getActivity(
             context,
             0,
@@ -185,31 +136,10 @@ class DayMatterWidgetProvider : AppWidgetProvider() {
         manager.updateAppWidget(widgetId, remoteViews)
     }
 
-    private fun roundedBackgroundBitmap(context: Context, color: Int): Bitmap {
-        val density = context.resources.displayMetrics.density
-        val width = (320 * density).toInt().coerceAtLeast(320)
-        val height = (96 * density).toInt().coerceAtLeast(96)
-        val radius = 18f * density
-        return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { bitmap ->
-            val canvas = Canvas(bitmap)
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                this.color = color
-            }
-            canvas.drawRoundRect(RectF(0f, 0f, width.toFloat(), height.toFloat()), radius, radius, paint)
-        }
-    }
-
     private fun widgetEvents(appearance: WidgetAppearance, today: LocalDate): List<Pair<EventItem, LocalDate>> {
         val eligible = DayMatterRepository.currentEvents().filter { it.showInWidget }
-        val fixed = eligible.firstOrNull { it.id == appearance.fixedEventId }
-        if (fixed != null) {
-            val date = CountdownLogic.resolveTargetDate(fixed, today)
-            if (!date.isBefore(today)) return listOf(fixed to date)
-        }
-        return CountdownLogic.sortedTargets(
-            eligible.filter { appearance.category == null || it.category.name == appearance.category },
-            today,
-        ).takeWhile { !it.second.isBefore(today) }
+        val upcoming = CountdownLogic.sortedTargets(eligible, today).takeWhile { !it.second.isBefore(today) }
+        return widgetCandidates(upcoming, appearance)
     }
 
     private fun widgetBroadcastIntent(context: Context, widgetId: Int, action: String): PendingIntent {
@@ -253,14 +183,6 @@ class DayMatterWidgetProvider : AppWidgetProvider() {
 
     private fun widgetRequestCode(widgetId: Int, action: String): Int {
         return 31 * widgetId + action.hashCode()
-    }
-
-    private fun widgetDateFormatter(): DateTimeFormatter {
-        return if (Locale.getDefault().language.startsWith("en")) {
-            DateTimeFormatter.ofPattern("yyyy/M/d EEE", Locale.ENGLISH)
-        } else {
-            DateTimeFormatter.ofPattern("yyyy年M月d日 EEEE", Locale.TAIWAN)
-        }
     }
 
     companion object {
