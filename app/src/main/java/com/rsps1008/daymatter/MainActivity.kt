@@ -21,7 +21,7 @@ import com.rsps1008.daysmatter.ui.DayMatterTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,9 +29,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.rsps1008.daysmatter.data.DayMatterRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import com.rsps1008.daysmatter.widget.DayMatterWidgetProvider
 import com.rsps1008.daysmatter.ui.UiText
 
@@ -49,13 +51,28 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        lifecycleScope.launch(Dispatchers.IO) {
+            runCatching {
+                DayMatterRepository.awaitLoaded()
+                if (!remindersRestored) {
+                    DayMatterRepository.refreshReminders()
+                    remindersRestored = true
+                }
+                DayMatterWidgetProvider.refreshToNearestAndUpdate(applicationContext)
+            }.onFailure { android.util.Log.e("DayMatter", "Could not refresh events", it) }
+        }
+    }
+
     @Composable
     private fun NotificationPermissionGate(content: @Composable () -> Unit) {
         val context = LocalContext.current
-        val lifecycleOwner = LocalLifecycleOwner.current
         val prefs = remember(context) {
             context.getSharedPreferences("daymatter_permission_state", MODE_PRIVATE)
         }
+        val events by DayMatterRepository.events.collectAsStateWithLifecycle()
+        val hasReminders = events.any { it.enableReminder && it.reminderTime != null }
         var showSettingsDialog by rememberSaveable { mutableStateOf(false) }
 
         val launcher = rememberLauncherForActivityResult(
@@ -74,7 +91,7 @@ class MainActivity : ComponentActivity() {
         }
 
         fun requestNotificationPermissionIfNeeded() {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+            if (!hasReminders || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
             val granted = ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.POST_NOTIFICATIONS
@@ -99,22 +116,13 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        DisposableEffect(lifecycleOwner) {
-            val observer = LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_RESUME) {
-                    requestNotificationPermissionIfNeeded()
-                    DayMatterWidgetProvider.refreshToNearestAndUpdate(context.applicationContext)
-                }
-            }
-            lifecycleOwner.lifecycle.addObserver(observer)
-            onDispose {
-                lifecycleOwner.lifecycle.removeObserver(observer)
-            }
+        LaunchedEffect(hasReminders) {
+            requestNotificationPermissionIfNeeded()
         }
 
         content()
 
-        if (showSettingsDialog) {
+        if (showSettingsDialog && hasReminders) {
             AlertDialog(
                 onDismissRequest = { showSettingsDialog = false },
                 title = { Text(UiText.notificationPermission()) },
@@ -154,6 +162,7 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        @Volatile private var remindersRestored = false
         private const val KEY_NOTIFICATION_PERMISSION_REQUESTED = "notification_permission_requested"
     }
 }

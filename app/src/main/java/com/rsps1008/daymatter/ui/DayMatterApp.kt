@@ -46,7 +46,7 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.Divider
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
@@ -91,6 +91,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.rsps1008.daysmatter.MainViewModel
@@ -102,7 +103,24 @@ import com.rsps1008.daysmatter.data.EventItem
 import com.rsps1008.daysmatter.data.RepeatType
 import com.rsps1008.daysmatter.drive.GoogleDriveBackupService
 import kotlinx.coroutines.launch
-import java.io.FileOutputStream
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.SnackbarDuration
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
+import java.time.ZonedDateTime
+import java.time.Duration
+import com.rsps1008.daysmatter.drive.DriveAutoBackupJob
+import com.rsps1008.daysmatter.widget.DayMatterWidgetProvider
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
@@ -124,6 +142,26 @@ fun DayMatterApp(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val events by viewModel.events.collectAsStateWithLifecycle()
+    val today = rememberToday()
+    var loaded by remember { mutableStateOf(false) }
+    var loadFailed by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        runCatching { DayMatterRepository.awaitLoaded() }
+            .onSuccess { loaded = true }
+            .onFailure { loadFailed = true }
+    }
+    fun reportStorageFailure(error: Throwable) {
+        if (error is kotlinx.coroutines.CancellationException) throw error
+        android.util.Log.e("DayMatter", "Event operation failed", error)
+        scope.launch { snackbarHostState.showSnackbar(UiText.storageError()) }
+    }
+    suspend fun importAndReport(csv: String, replace: Boolean, fromDrive: Boolean) {
+        val result = viewModel.importCsv(csv, replace)
+        snackbarHostState.showSnackbar(UiText.restoreResult(result.imported.size, result.skippedLines.size, replace, fromDrive))
+    }
+    var query by rememberSaveable { mutableStateOf("") }
+    var showPast by rememberSaveable { mutableStateOf(true) }
+    var showDeletePastConfirm by rememberSaveable { mutableStateOf(false) }
     var filter by rememberSaveable { mutableStateOf(CategoryFilter.ALL) }
     var editorTarget by remember { mutableStateOf<EventItem?>(null) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
@@ -131,72 +169,109 @@ fun DayMatterApp(
     var showImportModeDialog by rememberSaveable { mutableStateOf(false) }
     var showClearAllConfirm by rememberSaveable { mutableStateOf(false) }
     var pendingDriveAction by rememberSaveable { mutableStateOf<DriveAction?>(null) }
-    var pendingDriveBackupCsv by remember { mutableStateOf<String?>(null) }
     var showDriveRestoreModeDialog by rememberSaveable { mutableStateOf(false) }
     var pendingDriveRestoreReplaceExisting by rememberSaveable { mutableStateOf(false) }
 
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             scope.launch {
-                val csv = context.contentResolver.openInputStream(uri)?.use { input ->
-                    input.readBytes().toString(Charsets.UTF_8)
-                }.orEmpty()
-                pendingImportCsv = csv
-                showImportModeDialog = true
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        checkNotNull(context.contentResolver.openInputStream(uri))
+                            .bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    }
+                }.onSuccess { csv ->
+                    pendingImportCsv = csv
+                    showImportModeDialog = true
+                }.onFailure(::reportStorageFailure)
             }
         }
     }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
         if (uri != null) {
             scope.launch {
-                val csv = viewModel.exportCsv()
-                context.contentResolver.openOutputStream(uri)?.use { output ->
-                    output.write(csv.toByteArray(Charsets.UTF_8))
-                }
-                snackbarHostState.showSnackbar(UiText.exportDone())
+                runCatching {
+                    val csv = viewModel.exportCsv()
+                    withContext(Dispatchers.IO) {
+                        checkNotNull(context.contentResolver.openOutputStream(uri)).use { output ->
+                            output.write(csv.toByteArray(Charsets.UTF_8))
+                        }
+                    }
+                }.onSuccess { snackbarHostState.showSnackbar(UiText.exportDone()) }
+                    .onFailure(::reportStorageFailure)
             }
         }
     }
+
+    suspend fun performDriveAction(action: DriveAction, token: String, replace: Boolean) {
+        when (action) {
+            DriveAction.BACKUP -> {
+                GoogleDriveBackupService.backupCsv(context, token, viewModel.exportCsv())
+                snackbarHostState.showSnackbar(UiText.googleDriveBackupDone())
+            }
+            DriveAction.RESTORE -> importAndReport(
+                GoogleDriveBackupService.restoreCsv(token), replace, fromDrive = true,
+            )
+        }
+    }
+
+    suspend fun reportDriveError(action: DriveAction, error: Throwable) {
+        if (error is kotlinx.coroutines.CancellationException) throw error
+        val details = error.message ?: UiText.googleDriveUnavailable()
+        snackbarHostState.showSnackbar(
+            if (action == DriveAction.BACKUP) UiText.googleDriveBackupFailed(details)
+            else UiText.googleDriveRestoreFailed(details),
+        )
+    }
+
     val driveAuthLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         val activity = context.findActivity() ?: return@rememberLauncherForActivityResult
         val action = pendingDriveAction ?: return@rememberLauncherForActivityResult
-        if (result.resultCode != Activity.RESULT_OK || result.data == null) {
-            pendingDriveAction = null
-            pendingDriveBackupCsv = null
-            scope.launch {
-                snackbarHostState.showSnackbar(UiText.googleDriveCancelled())
-            }
-            return@rememberLauncherForActivityResult
-        }
-
+        val replace = pendingDriveRestoreReplaceExisting
+        pendingDriveAction = null
+        val data = result.data
         scope.launch {
-            runCatching {
-                val authResult = GoogleDriveBackupService.resolveAuthorization(activity, result.data!!)
-                val accessToken = authResult.accessToken
-                    ?: throw IllegalStateException(UiText.googleDriveAuthFailed())
-                when (action) {
-                    DriveAction.BACKUP -> {
-                        val csv = pendingDriveBackupCsv ?: viewModel.exportCsv()
-                        GoogleDriveBackupService.backupCsv(accessToken, csv)
-                        snackbarHostState.showSnackbar(UiText.googleDriveBackupDone())
-                    }
-                    DriveAction.RESTORE -> {
-                        val csv = GoogleDriveBackupService.restoreCsv(accessToken)
-                        viewModel.importCsv(csv, replaceExisting = pendingDriveRestoreReplaceExisting)
-                        snackbarHostState.showSnackbar(UiText.googleDriveRestoreDone())
-                    }
-                }
-            }.onFailure { error ->
-                snackbarHostState.showSnackbar(UiText.googleDriveOperationFailed(error.message ?: "Unknown error"))
+            if (result.resultCode != Activity.RESULT_OK || data == null) {
+                snackbarHostState.showSnackbar(UiText.googleDriveCancelled())
+                return@launch
             }
-            pendingDriveAction = null
-            pendingDriveBackupCsv = null
-            pendingDriveRestoreReplaceExisting = false
+            runCatching {
+                val authorization = GoogleDriveBackupService.resolveAuthorization(activity, data)
+                val token = checkNotNull(authorization.accessToken) { UiText.googleDriveAuthFailed() }
+                performDriveAction(action, token, replace)
+            }.onFailure { reportDriveError(action, it) }
         }
     }
 
-    val filteredEvents = remember(events, filter) {
-        DayMatterRepository.sortEvents(events).filter { filter.matches(it.category) }
+    fun startDriveAction(action: DriveAction, replace: Boolean = false) {
+        if (pendingDriveAction != null) return
+        val activity = context.findActivity() ?: return
+        pendingDriveAction = action
+        pendingDriveRestoreReplaceExisting = replace
+        scope.launch {
+            runCatching {
+                val authorization = GoogleDriveBackupService.authorize(activity)
+                if (authorization.hasResolution()) {
+                    val resolution = checkNotNull(authorization.pendingIntent) { UiText.googleDriveAuthFailed() }
+                    driveAuthLauncher.launch(IntentSenderRequest.Builder(resolution.intentSender).build())
+                } else {
+                    val token = checkNotNull(authorization.accessToken) { UiText.googleDriveAuthFailed() }
+                    pendingDriveAction = null
+                    performDriveAction(action, token, replace)
+                }
+            }.onFailure {
+                pendingDriveAction = null
+                reportDriveError(action, it)
+            }
+        }
+    }
+
+    val targets = remember(events, today) { CountdownLogic.sortedTargets(events, today) }
+    val pastCount = remember(targets, today) { targets.count { it.second.isBefore(today) } }
+    val (upcoming, past) = remember(targets, today, filter, query) {
+        targets.filter { (event, _) ->
+            filter.matches(event.category) && event.title.contains(query.trim(), ignoreCase = true)
+        }.partition { !it.second.isBefore(today) }
     }
 
     Scaffold(
@@ -224,7 +299,7 @@ fun DayMatterApp(
             )
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = { editorTarget = EventItem(title = "", category = EventCategory.OTHER, date = LocalDate.now()) }) {
+            FloatingActionButton(onClick = { if (loaded) editorTarget = EventItem(title = "", category = EventCategory.OTHER, date = today) }) {
                 Icon(Icons.Default.Add, contentDescription = UiText.addEvent())
             }
         },
@@ -250,32 +325,43 @@ fun DayMatterApp(
             ) {
                 CategoryTabs(selected = filter, onSelected = { filter = it })
 
-                Spacer(modifier = Modifier.height(16.dp))
-
-                if (filteredEvents.isEmpty()) {
-                    EmptyState()
-                } else {
-                    LazyColumn(
+                Spacer(modifier = Modifier.height(8.dp))
+                if (loaded && events.isNotEmpty()) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        label = { Text(UiText.searchEvents()) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+                when {
+                    loadFailed -> Text(UiText.storageError())
+                    !loaded -> Text(UiText.loadingEvents())
+                    events.isEmpty() -> EmptyState()
+                    upcoming.isEmpty() && past.isEmpty() -> Text(UiText.noMatchingEvents())
+                    else -> LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = 24.dp),
+                        contentPadding = PaddingValues(bottom = 80.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        items(
-                            items = filteredEvents,
-                            key = { it.id },
-                        ) { event ->
-                            val countdown = CountdownLogic.resolveCountdown(event)
-    EventListItem(
-        event = event,
-        countdownText = countdown.displayText,
-        countdownDays = countdown.days,
-        detailText = buildString {
-                                append(event.category.label)
-                                append(" · ")
-                                append(countdown.subtitle)
-                            },
-                            onClick = { editorTarget = event },
-                        )
+                        items(upcoming, key = { it.first.id }) { (event, target) ->
+                            CountdownRow(event, target, today) { editorTarget = event }
+                        }
+                        if (past.isNotEmpty()) {
+                            item(key = "past") {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    TextButton(onClick = { showPast = !showPast }) {
+                                        Text((if (showPast) "▾ " else "▸ ") + UiText.pastEvents(past.size))
+                                    }
+                                }
+                            }
+                            if (showPast) {
+                                items(past, key = { it.first.id }) { (event, target) ->
+                                    CountdownRow(event, target, today) { editorTarget = event }
+                                }
+                            }
                         }
                     }
                 }
@@ -287,19 +373,37 @@ fun DayMatterApp(
         EventEditorDialog(
             event = editorTarget,
             onDismiss = { editorTarget = null },
-            onSave = {
-                viewModel.save(it)
-                editorTarget = null
+            onSave = { event ->
+                scope.launch {
+                    runCatching { viewModel.save(event) }
+                        .onSuccess { editorTarget = null }
+                        .onFailure(::reportStorageFailure)
+                }
             },
             onDelete = { eventId ->
-                viewModel.delete(eventId)
-                editorTarget = null
+                scope.launch {
+                    runCatching {
+                        val deleted = viewModel.delete(eventId) ?: return@launch
+                        editorTarget = null
+                        val result = snackbarHostState.showSnackbar(
+                            message = UiText.eventDeleted(deleted.title),
+                            actionLabel = UiText.undo(),
+                            withDismissAction = true,
+                            duration = SnackbarDuration.Long,
+                        )
+                        if (result == SnackbarResult.ActionPerformed) viewModel.save(deleted.copy(id = 0L))
+                    }.onFailure(::reportStorageFailure)
+                }
             }
         )
     }
 
     if (showSettings) {
         SettingsDialog(
+            widgetEvents = events.filter { it.showInWidget && !CountdownLogic.resolveTargetDate(it, today).isBefore(today) },
+            onDeleteExpired = if (pastCount > 0) {
+                { showSettings = false; showDeletePastConfirm = true }
+            } else null,
             onDismiss = { showSettings = false },
             onImport = {
                 showSettings = false
@@ -311,42 +415,7 @@ fun DayMatterApp(
             },
             onDriveBackup = {
                 showSettings = false
-                scope.launch {
-                    val activity = context.findActivity()
-                    if (activity == null) {
-                        snackbarHostState.showSnackbar(UiText.googleDriveUnavailable())
-                        return@launch
-                    }
-                    val csv = viewModel.exportCsv()
-                    runCatching {
-                        GoogleDriveBackupService.authorize(activity)
-                    }.onSuccess { authResult ->
-                        if (authResult.hasResolution()) {
-                            pendingDriveAction = DriveAction.BACKUP
-                            pendingDriveBackupCsv = csv
-                            val pendingIntent = authResult.pendingIntent
-                            if (pendingIntent != null) {
-                                driveAuthLauncher.launch(
-                                    IntentSenderRequest.Builder(pendingIntent.intentSender).build()
-                                )
-                            } else {
-                                snackbarHostState.showSnackbar(UiText.googleDriveAuthFailed())
-                                pendingDriveAction = null
-                                pendingDriveBackupCsv = null
-                            }
-                        } else {
-                            val accessToken = authResult.accessToken
-                            if (accessToken == null) {
-                                snackbarHostState.showSnackbar(UiText.googleDriveAuthFailed())
-                            } else {
-                                GoogleDriveBackupService.backupCsv(accessToken, csv)
-                                snackbarHostState.showSnackbar(UiText.googleDriveBackupDone())
-                            }
-                        }
-                    }.onFailure { error ->
-                        snackbarHostState.showSnackbar(UiText.googleDriveBackupFailed(error.message ?: "Unknown error"))
-                    }
-                }
+                startDriveAction(DriveAction.BACKUP)
             },
             onDriveRestore = {
                 showSettings = false
@@ -374,12 +443,10 @@ fun DayMatterApp(
                         onClick = {
                             val input = csv ?: return@FilledTonalButton
                             scope.launch {
-                                val result = viewModel.importCsv(input, replaceExisting = false)
                                 pendingImportCsv = null
                                 showImportModeDialog = false
-                                snackbarHostState.showSnackbar(
-                                    UiText.importResult(result.imported.size, result.skippedLines.size, replacedExisting = false)
-                                )
+                                runCatching { importAndReport(input, replace = false, fromDrive = false) }
+                                    .onFailure(::reportStorageFailure)
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -390,12 +457,10 @@ fun DayMatterApp(
                         onClick = {
                             val input = csv ?: return@Button
                             scope.launch {
-                                val result = viewModel.importCsv(input, replaceExisting = true)
                                 pendingImportCsv = null
                                 showImportModeDialog = false
-                                snackbarHostState.showSnackbar(
-                                    UiText.importResult(result.imported.size, result.skippedLines.size, replacedExisting = true)
-                                )
+                                runCatching { importAndReport(input, replace = true, fromDrive = false) }
+                                    .onFailure(::reportStorageFailure)
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -417,6 +482,26 @@ fun DayMatterApp(
         )
     }
 
+    if (showDeletePastConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeletePastConfirm = false },
+            title = { Text(UiText.deleteExpired()) },
+            text = { Text(UiText.deleteExpiredBody(pastCount)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        runCatching { viewModel.deleteExpired(today) }
+                            .onSuccess { showDeletePastConfirm = false }
+                            .onFailure(::reportStorageFailure)
+                    }
+                }) { Text(UiText.delete()) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeletePastConfirm = false }) { Text(UiText.cancel()) }
+            },
+        )
+    }
+
     if (showClearAllConfirm) {
         AlertDialog(
             onDismissRequest = { showClearAllConfirm = false },
@@ -431,9 +516,11 @@ fun DayMatterApp(
                 TextButton(
                     onClick = {
                         scope.launch {
-                            viewModel.clearAll()
-                            showClearAllConfirm = false
-                            snackbarHostState.showSnackbar(UiText.deleteAllDone())
+                            runCatching { viewModel.clearAll() }
+                                .onSuccess {
+                                    showClearAllConfirm = false
+                                    snackbarHostState.showSnackbar(UiText.deleteAllDone())
+                                }.onFailure(::reportStorageFailure)
                         }
                     }
                 ) {
@@ -462,42 +549,7 @@ fun DayMatterApp(
                 TextButton(
                     onClick = {
                         showDriveRestoreModeDialog = false
-                        pendingDriveRestoreReplaceExisting = false
-                        scope.launch {
-                            val activity = context.findActivity()
-                            if (activity == null) {
-                                snackbarHostState.showSnackbar(UiText.googleDriveUnavailable())
-                                return@launch
-                            }
-                            runCatching {
-                                GoogleDriveBackupService.authorize(activity)
-                            }.onSuccess { authResult ->
-                                if (authResult.hasResolution()) {
-                                    pendingDriveAction = DriveAction.RESTORE
-                                    pendingDriveBackupCsv = null
-                                    val pendingIntent = authResult.pendingIntent
-                                    if (pendingIntent != null) {
-                                        driveAuthLauncher.launch(
-                                            IntentSenderRequest.Builder(pendingIntent.intentSender).build()
-                                        )
-                                    } else {
-                                        snackbarHostState.showSnackbar(UiText.googleDriveAuthFailed())
-                                        pendingDriveAction = null
-                                    }
-                                } else {
-                                    val accessToken = authResult.accessToken
-                                    if (accessToken == null) {
-                                        snackbarHostState.showSnackbar(UiText.googleDriveAuthFailed())
-                                    } else {
-                                        val csv = GoogleDriveBackupService.restoreCsv(accessToken)
-                                        viewModel.importCsv(csv, replaceExisting = false)
-                                        snackbarHostState.showSnackbar(UiText.googleDriveRestoreDone())
-                                    }
-                                }
-                            }.onFailure { error ->
-                                snackbarHostState.showSnackbar(UiText.googleDriveRestoreFailed(error.message ?: "Unknown error"))
-                            }
-                        }
+                        startDriveAction(DriveAction.RESTORE, replace = false)
                     }
                 ) {
                     Text(UiText.restoreKeepExisting())
@@ -507,42 +559,7 @@ fun DayMatterApp(
                 TextButton(
                     onClick = {
                         showDriveRestoreModeDialog = false
-                        pendingDriveRestoreReplaceExisting = true
-                        scope.launch {
-                            val activity = context.findActivity()
-                            if (activity == null) {
-                                snackbarHostState.showSnackbar(UiText.googleDriveUnavailable())
-                                return@launch
-                            }
-                            runCatching {
-                                GoogleDriveBackupService.authorize(activity)
-                            }.onSuccess { authResult ->
-                                if (authResult.hasResolution()) {
-                                    pendingDriveAction = DriveAction.RESTORE
-                                    pendingDriveBackupCsv = null
-                                    val pendingIntent = authResult.pendingIntent
-                                    if (pendingIntent != null) {
-                                        driveAuthLauncher.launch(
-                                            IntentSenderRequest.Builder(pendingIntent.intentSender).build()
-                                        )
-                                    } else {
-                                        snackbarHostState.showSnackbar(UiText.googleDriveAuthFailed())
-                                        pendingDriveAction = null
-                                    }
-                                } else {
-                                    val accessToken = authResult.accessToken
-                                    if (accessToken == null) {
-                                        snackbarHostState.showSnackbar(UiText.googleDriveAuthFailed())
-                                    } else {
-                                        val csv = GoogleDriveBackupService.restoreCsv(accessToken)
-                                        viewModel.importCsv(csv, replaceExisting = true)
-                                        snackbarHostState.showSnackbar(UiText.googleDriveRestoreDone())
-                                    }
-                                }
-                            }.onFailure { error ->
-                                snackbarHostState.showSnackbar(UiText.googleDriveRestoreFailed(error.message ?: "Unknown error"))
-                            }
-                        }
+                        startDriveAction(DriveAction.RESTORE, replace = true)
                     }
                 ) {
                     Text(UiText.restoreReplaceExisting())
@@ -550,6 +567,57 @@ fun DayMatterApp(
             }
         )
     }
+}
+
+@Composable
+private fun rememberToday(): LocalDate {
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var today by remember { mutableStateOf(LocalDate.now()) }
+    var timeChange by remember { mutableStateOf(0) }
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) { timeChange++ }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_DATE_CHANGED)
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        }
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        onDispose { context.unregisterReceiver(receiver) }
+    }
+    LaunchedEffect(lifecycle, timeChange) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                val now = ZonedDateTime.now()
+                today = now.toLocalDate()
+                val midnight = today.plusDays(1).atStartOfDay(now.zone)
+                delay(Duration.between(now, midnight).toMillis().coerceAtLeast(1))
+            }
+        }
+    }
+    return today
+}
+
+@Composable
+private fun CountdownRow(event: EventItem, target: LocalDate, today: LocalDate, onClick: () -> Unit) {
+    val countdown = remember(event, target, today) { CountdownLogic.resolveCountdown(event, today, target) }
+    val years = target.year - event.date.year
+    val milestone = if (event.repeatType == RepeatType.YEARLY && years > 0) {
+        when (event.category) {
+            EventCategory.BIRTHDAY -> UiText.age(years)
+            EventCategory.ANNIVERSARY -> UiText.anniversary(years)
+            else -> null
+        }
+    } else null
+    EventListItem(
+        event = event,
+        countdownText = countdown.displayText,
+        countdownDays = countdown.days,
+        detailText = listOfNotNull(event.category.label, countdown.subtitle, milestone).joinToString(" · "),
+        onClick = onClick,
+    )
 }
 
 private tailrec fun Context.findActivity(): Activity? {
@@ -830,6 +898,8 @@ private fun EventEditorDialog(
 @Composable
 @OptIn(ExperimentalLayoutApi::class)
 private fun SettingsDialog(
+    widgetEvents: List<EventItem>,
+    onDeleteExpired: (() -> Unit)?,
     onDismiss: () -> Unit,
     onImport: () -> Unit,
     onExport: () -> Unit,
@@ -842,6 +912,13 @@ private fun SettingsDialog(
     val initialAppearance = remember(context) { com.rsps1008.daysmatter.widget.WidgetAppearanceStore.load(context) }
     var backgroundTransparency by rememberSaveable { mutableStateOf(initialAppearance.backgroundTransparencyPercent.toFloat()) }
     var accentColor by rememberSaveable { mutableStateOf(initialAppearance.accentColor) }
+    var widgetCategory by rememberSaveable { mutableStateOf(initialAppearance.category) }
+    var fixedEvent by rememberSaveable { mutableStateOf(initialAppearance.fixedEventId) }
+    var textScale by rememberSaveable { mutableStateOf(initialAppearance.textScalePercent.toFloat()) }
+    val settingsScope = rememberCoroutineScope()
+    var autoBackup by remember { mutableStateOf(DriveAutoBackupJob.isEnabled(context)) }
+    var scheduleFailed by remember { mutableStateOf(false) }
+    val driveStatus by DriveAutoBackupJob.status.collectAsStateWithLifecycle()
     val colorOptions = remember {
         listOf(
             WidgetColorOption(UiText.widgetColorDefault(), 0xFF404040.toInt()),
@@ -859,9 +936,17 @@ private fun SettingsDialog(
             com.rsps1008.daysmatter.widget.WidgetAppearance(
                 backgroundTransparencyPercent = backgroundTransparency.toInt(),
                 accentColor = accentColor,
+                category = widgetCategory,
+                fixedEventId = fixedEvent,
+                textScalePercent = textScale.toInt(),
             ),
         )
-        com.rsps1008.daysmatter.widget.DayMatterWidgetProvider.requestUpdate(context.applicationContext)
+        settingsScope.launch(Dispatchers.IO) {
+            runCatching {
+                DayMatterRepository.awaitLoaded()
+                DayMatterWidgetProvider.requestUpdate(context.applicationContext)
+            }.onFailure { android.util.Log.e("DayMatter", "Could not update Widget", it) }
+        }
     }
 
     AlertDialog(
@@ -905,7 +990,13 @@ private fun SettingsDialog(
                             Text(UiText.deleteAllData())
                         }
 
-                        Divider()
+                        if (onDeleteExpired != null) {
+                            OutlinedButton(onClick = onDeleteExpired, modifier = Modifier.fillMaxWidth()) {
+                                Text(UiText.deleteExpired())
+                            }
+                        }
+
+                        HorizontalDivider()
 
                         Text(UiText.googleDrive(), fontWeight = FontWeight.Bold)
                         Text(
@@ -919,6 +1010,22 @@ private fun SettingsDialog(
                         Button(onClick = onDriveRestore, modifier = Modifier.fillMaxWidth()) {
                             Text(UiText.googleDriveRestore())
                         }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(UiText.autoBackup(), modifier = Modifier.weight(1f))
+                            Switch(checked = autoBackup, onCheckedChange = { enabled ->
+                                scheduleFailed = !DriveAutoBackupJob.setEnabled(context, enabled)
+                                autoBackup = DriveAutoBackupJob.isEnabled(context)
+                            })
+                        }
+                        Text(UiText.autoBackupHint(), style = MaterialTheme.typography.bodySmall)
+                        val last = driveStatus.lastSuccess
+                        Text(if (last == 0L) UiText.noBackupYet() else UiText.lastBackup(
+                            android.text.format.DateFormat.getMediumDateFormat(context).format(java.util.Date(last)) +
+                                " " + android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(last)),
+                        ))
+                        if (scheduleFailed) Text(UiText.autoBackupScheduleFailed())
+                        if (autoBackup && driveStatus.failed) Text(UiText.autoBackupRetry())
+
                     }
                 }
 
@@ -932,6 +1039,29 @@ private fun SettingsDialog(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text(UiText.widgetSettings(), fontWeight = FontWeight.Bold)
+                        WidgetChoice(
+                            label = UiText.widgetCategoryFilter(),
+                            current = EventCategory.entries.firstOrNull { it.name == widgetCategory }?.label
+                                ?: UiText.allCategories(),
+                            options = listOf(null to UiText.allCategories()) +
+                                EventCategory.entries.map { it.name to it.label },
+                            onSelected = { widgetCategory = it; applyWidgetAppearance() },
+                        )
+                        WidgetChoice(
+                            label = UiText.widgetFixed(),
+                            current = widgetEvents.firstOrNull { it.id == fixedEvent }?.title ?: UiText.widgetNoFixed(),
+                            options = listOf(0L to UiText.widgetNoFixed()) + widgetEvents.map { it.id to it.title },
+                            onSelected = { fixedEvent = it; applyWidgetAppearance() },
+                        )
+                        Text(UiText.widgetTextSize(textScale.toInt()), fontWeight = FontWeight.Bold)
+                        Slider(
+                            value = textScale,
+                            onValueChange = { textScale = it },
+                            onValueChangeFinished = { applyWidgetAppearance() },
+                            valueRange = 85f..115f,
+                            steps = 5,
+                        )
+
                         Text(
                             UiText.widgetSettingsDescription(),
                             style = MaterialTheme.typography.bodyMedium,
@@ -950,6 +1080,7 @@ private fun SettingsDialog(
                                 WidgetAppearancePreview(
                                     backgroundTransparency = backgroundTransparency.toInt(),
                                     accentColor = accentColor,
+                                    textScale = textScale / 100f,
                                 )
                             }
                         }
@@ -960,10 +1091,8 @@ private fun SettingsDialog(
                         )
                         Slider(
                             value = backgroundTransparency,
-                            onValueChange = {
-                                backgroundTransparency = it
-                                applyWidgetAppearance()
-                            },
+                            onValueChange = { backgroundTransparency = it },
+                            onValueChangeFinished = { applyWidgetAppearance() },
                             valueRange = 0f..100f,
                         )
 
@@ -991,6 +1120,25 @@ private fun SettingsDialog(
             TextButton(onClick = onDismiss) { Text(UiText.close()) }
         }
     )
+}
+
+@Composable
+private fun <T> WidgetChoice(label: String, current: String, options: List<Pair<T, String>>, onSelected: (T) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Text(label, fontWeight = FontWeight.Bold)
+    Box {
+        OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
+            Text(current, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            options.forEach { (value, title) ->
+                DropdownMenuItem(text = { Text(title) }, onClick = {
+                    expanded = false
+                    onSelected(value)
+                })
+            }
+        }
+    }
 }
 
 private data class WidgetColorOption(
@@ -1034,6 +1182,7 @@ private fun WidgetColorSwatch(
 private fun WidgetAppearancePreview(
     backgroundTransparency: Int,
     accentColor: Int,
+    textScale: Float,
 ) {
     val backgroundAlpha = ((100 - backgroundTransparency.coerceIn(0, 100)) * 255 / 100)
         .coerceIn(0, 255)
@@ -1064,7 +1213,8 @@ private fun WidgetAppearancePreview(
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "今天是範例事件",
+                        UiText.sampleEvent(),
+                        fontSize = (16 * textScale).sp,
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -1075,7 +1225,8 @@ private fun WidgetAppearancePreview(
                         color = Color(0xE62C3442),
                     ) {
                         Text(
-                            "生日",
+                            EventCategory.BIRTHDAY.label,
+                            fontSize = (11 * textScale).sp,
                             color = Color(0xFFD9E2F2),
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
@@ -1084,15 +1235,16 @@ private fun WidgetAppearancePreview(
                 }
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    "2026/05/24 星期日",
+                    "2026/05/24",
+                    fontSize = (13 * textScale).sp,
                     color = Color(0xFFF1F5F9),
                     maxLines = 1,
                 )
             }
             Spacer(modifier = Modifier.width(8.dp))
             Column(horizontalAlignment = Alignment.End) {
-                Text("18", color = Color(0xFFFF3333), fontWeight = FontWeight.Bold)
-                Text("天", color = Color.White, fontWeight = FontWeight.Bold)
+                Text("18", color = Color(0xFFFF3333), fontWeight = FontWeight.Bold, fontSize = (21 * textScale).sp)
+                Text(UiText.widgetUnit(18), color = Color.White, fontWeight = FontWeight.Bold, fontSize = (15 * textScale).sp)
             }
         }
     }

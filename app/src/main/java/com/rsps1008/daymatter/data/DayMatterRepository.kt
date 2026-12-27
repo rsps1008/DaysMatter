@@ -1,10 +1,15 @@
 package com.rsps1008.daysmatter.data
 
 import android.content.Context
-import android.util.Log
+import android.util.AtomicFile
 import com.rsps1008.daysmatter.alarm.NotificationScheduler
 import com.rsps1008.daysmatter.widget.DayMatterWidgetProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -14,160 +19,147 @@ import org.json.JSONObject
 import java.io.File
 import java.time.LocalDate
 import java.time.LocalTime
-import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.abs
 
 object DayMatterRepository {
-    private const val TAG = "DayMatterRepository"
     private const val STORAGE_FILE = "daymatter_events.json"
 
     private lateinit var appContext: Context
-    private val initialized = AtomicBoolean(false)
     private val _events = MutableStateFlow<List<EventItem>>(emptyList())
 
     val events: StateFlow<List<EventItem>> = _events.asStateFlow()
 
+    private lateinit var load: Deferred<Unit>
+    private val writes = Mutex()
+
     fun initialize(context: Context) {
-        if (initialized.compareAndSet(false, true)) {
-            appContext = context.applicationContext
-            _events.value = readEvents()
+        appContext = context.applicationContext
+        load = CoroutineScope(Dispatchers.IO).async { _events.value = readEvents() }
+    }
+
+    suspend fun awaitLoaded() = load.await()
+
+    suspend fun refreshReminders() = withContext(Dispatchers.IO) {
+        awaitLoaded()
+        writes.withLock {
+            _events.value.forEach { NotificationScheduler.schedule(appContext, it) }
+        }
+    }
+
+    suspend fun handleReminder(id: Long, occurrenceDay: Long?) = withContext(Dispatchers.IO) {
+        awaitLoaded()
+        writes.withLock {
+            val event = _events.value.firstOrNull { it.id == id } ?: return@withLock
+            if (!event.enableReminder || event.reminderTime == null) return@withLock
+            val occurrence = occurrenceDay?.let(LocalDate::ofEpochDay) ?: CountdownLogic.resolveTargetDate(event)
+            if (event.repeatType != RepeatType.NONE) {
+                NotificationScheduler.schedule(appContext, event, occurrence.plusDays(1))
+            }
+            NotificationScheduler.postReminder(appContext, event, occurrence)
         }
     }
 
     fun currentEvents(): List<EventItem> = _events.value
 
-    fun sortEvents(events: List<EventItem>): List<EventItem> {
-        return events.sortedWith(eventComparator())
+    private suspend fun <T> update(block: () -> T): T = withContext(Dispatchers.IO) {
+        awaitLoaded()
+        writes.withLock { block() }
     }
 
-    fun findById(id: Long): EventItem? = _events.value.firstOrNull { it.id == id }
-
-    suspend fun upsert(event: EventItem) {
-        withContext(Dispatchers.IO) {
-            val normalized = synchronized(this@DayMatterRepository) {
-                val list = _events.value.toMutableList()
-                val normalizedEvent = if (event.id == 0L) {
-                    event.copy(
-                        id = nextId(list),
-                        createTime = if (event.createTime == 0L) System.currentTimeMillis() else event.createTime,
-                    )
-                } else {
-                    event
-                }
-                val index = list.indexOfFirst { it.id == normalizedEvent.id }
-                if (index >= 0) {
-                    list[index] = normalizedEvent
-                } else {
-                    list.add(normalizedEvent)
-                }
-                _events.value = list.sortedWith(eventComparator())
-                normalizedEvent
-            }
-            val updated = _events.value
-            persist(updated)
-            NotificationScheduler.syncAll(appContext, updated)
-            if (normalized.showInWidget && DayMatterWidgetProvider.isNearestWidgetEvent(appContext, normalized.id)) {
-                DayMatterWidgetProvider.pinEventToWidget(appContext, normalized.id)
-            } else {
-                DayMatterWidgetProvider.requestUpdate(appContext)
-            }
-        }
-    }
-
-    suspend fun delete(id: Long) {
-        withContext(Dispatchers.IO) {
-            val updated = synchronized(this@DayMatterRepository) {
-                _events.value.filterNot { it.id == id }.sortedWith(eventComparator())
-            }
-            _events.value = updated
-            persist(updated)
-            NotificationScheduler.cancel(appContext, id)
+    suspend fun upsert(event: EventItem) = update {
+        val before = _events.value
+        val saved = if (event.id != 0L) event else event.copy(
+            id = nextId(before),
+            createTime = event.createTime.takeIf { it != 0L } ?: System.currentTimeMillis(),
+        )
+        commit(before.filterNot { it.id == saved.id } + saved)
+        if (saved.showInWidget && DayMatterWidgetProvider.isNearestWidgetEvent(appContext, saved.id)) {
+            DayMatterWidgetProvider.pinEventToWidget(appContext, saved.id)
+        } else {
             DayMatterWidgetProvider.requestUpdate(appContext)
         }
     }
 
-    suspend fun clearAll() {
-        withContext(Dispatchers.IO) {
-            val previous = _events.value
-            _events.value = emptyList()
-            persist(emptyList())
-            previous.forEach { NotificationScheduler.cancel(appContext, it.id) }
+    suspend fun delete(id: Long): EventItem? = update {
+        val before = _events.value
+        val removed = before.firstOrNull { it.id == id }
+        if (removed != null) {
+            commit(before.filterNot { it.id == id })
             DayMatterWidgetProvider.requestUpdate(appContext)
         }
+        removed
     }
 
-    suspend fun replaceAll(newEvents: List<EventItem>) {
-        withContext(Dispatchers.IO) {
-            val normalized = newEvents
-                .mapIndexed { index, event ->
-                    event.copy(
-                        id = if (event.id == 0L) nextId(_events.value + newEvents.take(index)) else event.id,
-                        createTime = if (event.createTime == 0L) System.currentTimeMillis() else event.createTime,
-                    )
-                }
-                .sortedWith(eventComparator())
+    suspend fun deleteExpired(today: LocalDate) = update {
+        commit(_events.value.filterNot { CountdownLogic.resolveTargetDate(it, today).isBefore(today) })
+        DayMatterWidgetProvider.requestUpdate(appContext)
+    }
 
-            _events.value = normalized
-            persist(normalized)
-            NotificationScheduler.syncAll(appContext, normalized)
+    suspend fun clearAll() = update {
+        commit(emptyList())
+        DayMatterWidgetProvider.requestUpdate(appContext)
+    }
+
+    suspend fun importCsv(csv: String, replaceExisting: Boolean = false): CsvImportResult = update {
+        val result = CsvCodec.decode(csv)
+        if (result.imported.isNotEmpty() && (!replaceExisting || result.skippedLines.isEmpty())) {
+            val before = _events.value
+            var id = nextId(before)
+            val imported = result.imported.map { it.copy(id = id++) }
+            commit(if (replaceExisting) imported else before + imported)
             DayMatterWidgetProvider.requestUpdate(appContext)
         }
+        result
     }
 
-    suspend fun importCsv(csv: String, replaceExisting: Boolean = false): CsvImportResult {
-        return withContext(Dispatchers.IO) {
-            val result = CsvCodec.decode(csv)
-            if (result.imported.isNotEmpty()) {
-                val merged = if (replaceExisting) mutableListOf() else _events.value.toMutableList()
-                var nextId = nextId(merged)
-                result.imported.forEach { imported ->
-                    merged.add(imported.copy(id = nextId++))
-                }
-                val sorted = sortEvents(merged)
-                _events.value = sorted
-                persist(sorted)
-                NotificationScheduler.syncAll(appContext, sorted)
-                DayMatterWidgetProvider.requestUpdate(appContext)
-            }
-            result
-        }
+    suspend fun exportCsv(): String = update {
+        CsvCodec.encode(CountdownLogic.sortedTargets(_events.value, LocalDate.now()).map { it.first })
     }
 
-    suspend fun exportCsv(): String {
-        return withContext(Dispatchers.IO) {
-            CsvCodec.encode(sortEvents(_events.value))
-        }
+    private fun commit(events: List<EventItem>) {
+        val before = _events.value
+        if (before == events) return
+        persist(events)
+        _events.value = events
+        val previous = before.associateBy { it.id }
+        val next = events.associateBy { it.id }
+        (previous.keys - next.keys).forEach { NotificationScheduler.cancel(appContext, it) }
+        events.filter { event ->
+            val old = previous[event.id]
+            if (old == null) event.enableReminder else
+                old.enableReminder != event.enableReminder || old.date != event.date ||
+                    old.reminderTime != event.reminderTime || old.repeatType != event.repeatType ||
+                    old.repeatInterval != event.repeatInterval
+        }.forEach { NotificationScheduler.schedule(appContext, it) }
     }
 
     private fun readEvents(): List<EventItem> {
         val file = storageFile()
-        if (!file.exists()) return emptyList()
-        return runCatching {
-            val text = file.readText()
-            if (text.isBlank()) return emptyList()
-            val array = JSONArray(text)
-            buildList {
-                for (index in 0 until array.length()) {
-                    val item = array.getJSONObject(index)
-                    add(item.toEventItem())
-                }
-            }.let(::sortEvents)
-        }.onFailure {
-            Log.e(TAG, "Failed to load events", it)
-        }.getOrElse { emptyList() }
+        val text = try {
+            file.readFully().toString(Charsets.UTF_8)
+        } catch (error: java.io.FileNotFoundException) {
+            if (file.baseFile.exists()) throw error
+            return emptyList()
+        }
+        val array = JSONArray(text)
+        return List(array.length()) { array.getJSONObject(it).toEventItem() }
     }
 
     private fun persist(events: List<EventItem>) {
-        runCatching {
-            storageFile().writeText(eventsToJson(events).toString())
-        }.onFailure {
-            Log.e(TAG, "Failed to persist events", it)
+        val bytes = eventsToJson(events).toString().toByteArray(Charsets.UTF_8)
+        val file = storageFile()
+        val output = file.startWrite()
+        try {
+            output.write(bytes)
+            file.finishWrite(output)
+        } catch (error: Exception) {
+            file.failWrite(output)
+            throw error
         }
+        // AtomicFile logs some commit failures internally, so verify the committed snapshot.
+        check(file.readFully().contentEquals(bytes)) { "Could not save events" }
     }
 
-    private fun storageFile(): File {
-        return File(appContext.filesDir, STORAGE_FILE)
-    }
+    private fun storageFile() = AtomicFile(File(appContext.filesDir, STORAGE_FILE))
 
     private fun eventsToJson(events: List<EventItem>): JSONArray {
         return JSONArray().apply {
@@ -209,17 +201,6 @@ object DayMatterRepository {
         )
     }
 
-    private fun eventComparator(): Comparator<EventItem> {
-        return compareBy<EventItem> { CountdownLogic.resolveCountdown(it).days < 0 }
-            .thenBy { event ->
-                val days = CountdownLogic.resolveCountdown(event).days
-                if (days < 0) abs(days) else days
-            }
-            .thenBy { it.title }
-            .thenByDescending { it.createTime }
-    }
-
-    private fun nextId(events: List<EventItem>): Long {
-        return (events.maxOfOrNull { it.id } ?: 0L) + 1L
-    }
+    private fun nextId(events: List<EventItem>): Long =
+        maxOf(System.currentTimeMillis(), (events.maxOfOrNull { it.id } ?: 0L) + 1L)
 }

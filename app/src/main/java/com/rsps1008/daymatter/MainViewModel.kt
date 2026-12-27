@@ -10,23 +10,10 @@ import kotlinx.coroutines.launch
 class MainViewModel : ViewModel() {
     val events: StateFlow<List<EventItem>> = DayMatterRepository.events
 
-    fun save(event: EventItem) {
-        viewModelScope.launch {
-            DayMatterRepository.upsert(event)
-        }
-    }
-
-    fun delete(eventId: Long) {
-        viewModelScope.launch {
-            DayMatterRepository.delete(eventId)
-        }
-    }
-
-    fun clearAll() {
-        viewModelScope.launch {
-            DayMatterRepository.clearAll()
-        }
-    }
+    suspend fun save(event: EventItem) = DayMatterRepository.upsert(event)
+    suspend fun delete(eventId: Long) = DayMatterRepository.delete(eventId)
+    suspend fun clearAll() = DayMatterRepository.clearAll()
+    suspend fun deleteExpired(today: java.time.LocalDate) = DayMatterRepository.deleteExpired(today)
 
     suspend fun importCsv(csv: String, replaceExisting: Boolean = false) =
         DayMatterRepository.importCsv(csv, replaceExisting)

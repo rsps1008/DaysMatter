@@ -6,6 +6,9 @@ import android.graphics.Color
 data class WidgetAppearance(
     val backgroundTransparencyPercent: Int,
     val accentColor: Int,
+    val category: String? = null,
+    val fixedEventId: Long = 0L,
+    val textScalePercent: Int = 100,
 )
 
 object WidgetAppearanceStore {
@@ -22,6 +25,9 @@ object WidgetAppearanceStore {
             backgroundTransparencyPercent = prefs.getInt(KEY_BACKGROUND_TRANSPARENCY, DEFAULT_BACKGROUND_TRANSPARENCY)
                 .coerceIn(0, 100),
             accentColor = prefs.getInt(KEY_ACCENT_COLOR, DEFAULT_ACCENT_COLOR),
+            category = prefs.getString("category", null),
+            fixedEventId = prefs.getLong("fixed_event", 0L),
+            textScalePercent = prefs.getInt("text_scale", 100).coerceIn(85, 115),
         )
     }
 
@@ -30,6 +36,9 @@ object WidgetAppearanceStore {
             .edit()
             .putInt(KEY_BACKGROUND_TRANSPARENCY, appearance.backgroundTransparencyPercent.coerceIn(0, 100))
             .putInt(KEY_ACCENT_COLOR, appearance.accentColor)
+            .putString("category", appearance.category)
+            .putLong("fixed_event", appearance.fixedEventId)
+            .putInt("text_scale", appearance.textScalePercent)
             .apply()
     }
 

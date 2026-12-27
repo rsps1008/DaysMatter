@@ -2,6 +2,7 @@ package com.rsps1008.daysmatter.drive
 
 import android.app.Activity
 import android.content.Intent
+import android.content.Context
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.auth.api.identity.Identity
@@ -9,6 +10,9 @@ import com.google.android.gms.common.api.Scope
 import com.google.android.gms.tasks.Tasks
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -24,10 +28,12 @@ object GoogleDriveBackupService {
     private const val BACKUP_MIME_TYPE = "text/csv"
     private val driveScope = Scope(DriveScope)
 
-    suspend fun authorize(activity: Activity): AuthorizationResult {
-        return withContext(Dispatchers.IO) {
+    private val uploads = Mutex()
+
+    suspend fun authorize(context: Context): AuthorizationResult {
+        return runInterruptible(Dispatchers.IO) {
             Tasks.await(
-                Identity.getAuthorizationClient(activity).authorize(
+                Identity.getAuthorizationClient(context).authorize(
                     AuthorizationRequest.Builder()
                         .setRequestedScopes(listOf(driveScope))
                         .build()
@@ -40,10 +46,23 @@ object GoogleDriveBackupService {
         return Identity.getAuthorizationClient(activity).getAuthorizationResultFromIntent(intent)
     }
 
-    suspend fun backupCsv(accessToken: String, csv: String) {
-        withContext(Dispatchers.IO) {
+    suspend fun backupCsv(context: Context, accessToken: String, csv: String) = withContext(Dispatchers.IO) {
+        uploads.withLock {
             val fileId = findBackupFileId(accessToken) ?: createBackupFile(accessToken)
             uploadBackupContent(accessToken, fileId, csv)
+            DriveAutoBackupJob.recordSuccess(context, fileId)
+        }
+    }
+
+    internal suspend fun backupAutomatically(context: Context, accessToken: String) = withContext(Dispatchers.IO) {
+        uploads.withLock {
+            val fileId = DriveAutoBackupJob.destination(context) ?: return@withLock
+            val csv = com.rsps1008.daysmatter.data.DayMatterRepository.exportCsv()
+            // Keep the last cloud snapshot when all local events have been removed.
+            if (csv.lineSequence().drop(1).none { it.isNotBlank() }) return@withLock
+            if (!DriveAutoBackupJob.isEnabled(context)) return@withLock
+            uploadBackupContent(accessToken, fileId, csv)
+            DriveAutoBackupJob.recordSuccess(context, fileId)
         }
     }
 

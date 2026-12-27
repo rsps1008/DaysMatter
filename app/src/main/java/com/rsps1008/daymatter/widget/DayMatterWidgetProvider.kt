@@ -14,6 +14,8 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.widget.RemoteViews
+import android.util.TypedValue
+import com.rsps1008.daysmatter.alarm.runInBackground
 import com.rsps1008.daysmatter.MainActivity
 import com.rsps1008.daysmatter.R
 import com.rsps1008.daysmatter.data.CountdownLogic
@@ -26,62 +28,90 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 class DayMatterWidgetProvider : AppWidgetProvider() {
-    override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
-        appWidgetIds.forEach { updateWidget(context, appWidgetManager, it) }
-        scheduleNextDailyRefresh(context)
-    }
-
-    override fun onEnabled(context: Context) {
-        super.onEnabled(context)
-        scheduleNextDailyRefresh(context)
-    }
-
-    override fun onDisabled(context: Context) {
-        super.onDisabled(context)
-        cancelDailyRefresh(context)
-    }
-
     override fun onReceive(context: Context, intent: Intent) {
-        super.onReceive(context, intent)
-        val action = intent.action ?: return
-        when (action) {
-            ACTION_WIDGET_NEXT_EVENT -> {
+        when (intent.action) {
+            ACTION_WIDGET_NEXT_EVENT, ACTION_WIDGET_RESET_NEAREST,
+            ACTION_WIDGET_DAILY_REFRESH, Intent.ACTION_DATE_CHANGED,
+            AppWidgetManager.ACTION_APPWIDGET_UPDATE -> runInBackground {
+                DayMatterRepository.awaitLoaded()
                 val widgetId = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
-                if (widgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-                    advanceWidgetSelection(context, widgetId)
-                }
-                requestUpdate(context)
+                val requestedIds = if (intent.action == AppWidgetManager.ACTION_APPWIDGET_UPDATE) {
+                    intent.getIntArrayExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS)
+                } else null
+                render(context, requestedIds, intent.action, widgetId)
             }
-            ACTION_WIDGET_RESET_NEAREST -> {
-                val widgetId = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
-                if (widgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-                    resetWidgetSelection(context, widgetId)
-                }
-                requestUpdate(context)
-            }
-            ACTION_WIDGET_DAILY_REFRESH -> {
-                refreshToNearestAndUpdate(context)
-            }
-            Intent.ACTION_DATE_CHANGED,
-            Intent.ACTION_TIME_CHANGED,
-            Intent.ACTION_TIMEZONE_CHANGED,
-            AppWidgetManager.ACTION_APPWIDGET_UPDATE -> {
-                refreshToNearestAndUpdate(context)
-            }
+            else -> super.onReceive(context, intent)
         }
     }
 
-    private fun updateWidget(context: Context, manager: AppWidgetManager, widgetId: Int) {
-        val remoteViews = RemoteViews(context.packageName, R.layout.widget_daymatter)
+    override fun onDisabled(context: Context) {
+        cancelDailyRefresh(context)
+    }
+
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        appWidgetIds.forEach { clearSelection(context, it) }
+    }
+
+    private fun render(
+        context: Context,
+        requestedIds: IntArray? = null,
+        action: String? = null,
+        clickedId: Int = AppWidgetManager.INVALID_APPWIDGET_ID,
+    ) {
+        val manager = AppWidgetManager.getInstance(context)
+        val ids = requestedIds ?: manager.getAppWidgetIds(ComponentName(context, javaClass))
+        if (ids.isEmpty()) {
+            cancelDailyRefresh(context)
+            return
+        }
+        val today = LocalDate.now()
         val appearance = WidgetAppearanceStore.load(context)
-        val backgroundColor = WidgetAppearanceStore.backgroundColor(appearance)
+        val events = widgetEvents(appearance, today)
+        val background = roundedBackgroundBitmap(context, WidgetAppearanceStore.backgroundColor(appearance))
+        ids.forEach { id ->
+            val selectedId = preferences(context).getLong(selectionKey(id), 0L)
+            val currentIndex = events.indexOfFirst { it.first.id == selectedId }
+            val selected = when {
+                events.isEmpty() -> null
+                action == ACTION_WIDGET_DAILY_REFRESH -> events.first()
+                id == clickedId && action == ACTION_WIDGET_RESET_NEAREST -> events.first()
+                id == clickedId && action == ACTION_WIDGET_NEXT_EVENT -> events[(currentIndex + 1) % events.size]
+                else -> events.getOrNull(currentIndex) ?: events.first()
+            }
+            if (selected == null) {
+                if (selectedId != 0L) clearSelection(context, id)
+            } else if (selected.first.id != selectedId) {
+                saveSelection(context, id, selected.first.id)
+            }
+            updateWidget(context, manager, id, appearance, background, selected, today)
+        }
+        scheduleNextDailyRefresh(context)
+    }
+
+    private fun updateWidget(
+        context: Context,
+        manager: AppWidgetManager,
+        widgetId: Int,
+        appearance: WidgetAppearance,
+        background: Bitmap,
+        selected: Pair<EventItem, LocalDate>?,
+        today: LocalDate,
+    ) {
+        val remoteViews = RemoteViews(context.packageName, R.layout.widget_daymatter)
+        val scale = appearance.textScalePercent / 100f
+        fun textSize(id: Int, size: Float) = remoteViews.setTextViewTextSize(id, TypedValue.COMPLEX_UNIT_SP, size * scale)
+        textSize(R.id.widgetTitle, 16f)
+        textSize(R.id.widgetCategory, 11f)
+        textSize(R.id.widgetSubtitle, 13f)
+        textSize(R.id.widgetCountdownNumber, 21f)
+        textSize(R.id.widgetCountdownUnit, 15f)
         val titleColor = Color.WHITE
         val subtitleColor = Color.parseColor("#F1F5F9")
         val categoryTextColor = Color.parseColor("#D9E2F2")
         val iconDayColor = Color.parseColor("#993A3A3A")
         val countdownNumberColor = Color.parseColor("#FF3333")
-        val event = resolveCurrentEvent(context, widgetId)
-        remoteViews.setImageViewBitmap(R.id.widgetBackground, roundedBackgroundBitmap(context, backgroundColor))
+        val event = selected?.first
+        remoteViews.setImageViewBitmap(R.id.widgetBackground, background)
         if (event == null) {
             remoteViews.setTextViewText(R.id.widgetTitle, UiText.widgetEmptyTitle())
             remoteViews.setTextViewText(R.id.widgetCategory, UiText.widgetEmptyCategory())
@@ -90,7 +120,7 @@ class DayMatterWidgetProvider : AppWidgetProvider() {
             remoteViews.setTextViewText(R.id.widgetCountdownNumber, "0")
             remoteViews.setTextViewText(R.id.widgetCountdownUnit, UiText.widgetUnit(0))
         } else {
-            val countdown = CountdownLogic.resolveCountdown(event)
+            val countdown = CountdownLogic.resolveCountdown(event, today, selected.second)
             val countNumber = when {
                 countdown.days == 0L -> "0"
                 else -> kotlin.math.abs(countdown.days).toString()
@@ -169,60 +199,17 @@ class DayMatterWidgetProvider : AppWidgetProvider() {
         }
     }
 
-    private fun resolveCurrentEvent(context: Context, widgetId: Int): EventItem? {
-        val events = widgetEvents()
-        if (events.isEmpty()) {
-            clearSelection(context, widgetId)
-            return null
+    private fun widgetEvents(appearance: WidgetAppearance, today: LocalDate): List<Pair<EventItem, LocalDate>> {
+        val eligible = DayMatterRepository.currentEvents().filter { it.showInWidget }
+        val fixed = eligible.firstOrNull { it.id == appearance.fixedEventId }
+        if (fixed != null) {
+            val date = CountdownLogic.resolveTargetDate(fixed, today)
+            if (!date.isBefore(today)) return listOf(fixed to date)
         }
-
-        val selectedId = preferences(context).getLong(selectionKey(widgetId), 0L)
-        val selected = events.firstOrNull { it.id == selectedId }
-        if (selected != null) {
-            return selected
-        }
-
-        val nearest = events.first()
-        saveSelection(context, widgetId, nearest.id)
-        return nearest
-    }
-
-    private fun advanceWidgetSelection(context: Context, widgetId: Int): EventItem? {
-        val events = widgetEvents()
-        if (events.isEmpty()) {
-            clearSelection(context, widgetId)
-            return null
-        }
-
-        val currentId = preferences(context).getLong(selectionKey(widgetId), 0L)
-        val currentIndex = events.indexOfFirst { it.id == currentId }
-        val nextIndex = if (currentIndex >= 0) {
-            (currentIndex + 1) % events.size
-        } else {
-            0
-        }
-        val next = events[nextIndex]
-        saveSelection(context, widgetId, next.id)
-        return next
-    }
-
-    private fun resetWidgetSelection(context: Context, widgetId: Int): EventItem? {
-        val events = widgetEvents()
-        if (events.isEmpty()) {
-            clearSelection(context, widgetId)
-            return null
-        }
-
-        val nearest = events.first()
-        saveSelection(context, widgetId, nearest.id)
-        return nearest
-    }
-
-    private fun widgetEvents(): List<EventItem> {
-        return DayMatterRepository.currentEvents()
-            .filter { it.showInWidget }
-            .filter { CountdownLogic.resolveCountdown(it).days >= 0L }
-            .sortedWith(compareBy<EventItem> { CountdownLogic.resolveCountdown(it).days }.thenBy { it.title })
+        return CountdownLogic.sortedTargets(
+            eligible.filter { appearance.category == null || it.category.name == appearance.category },
+            today,
+        ).takeWhile { !it.second.isBefore(today) }
     }
 
     private fun widgetBroadcastIntent(context: Context, widgetId: Int, action: String): PendingIntent {
@@ -286,31 +273,11 @@ class DayMatterWidgetProvider : AppWidgetProvider() {
         private const val ACTION_WIDGET_DAILY_REFRESH = "com.rsps1008.daysmatter.widget.ACTION_WIDGET_DAILY_REFRESH"
 
         fun requestUpdate(context: Context) {
-            val manager = AppWidgetManager.getInstance(context)
-            val component = ComponentName(context, DayMatterWidgetProvider::class.java)
-            val ids = manager.getAppWidgetIds(component)
-            if (ids.isNotEmpty()) {
-                DayMatterWidgetProvider().onUpdate(context, manager, ids)
-            } else {
-                cancelDailyRefresh(context)
-            }
+            DayMatterWidgetProvider().render(context)
         }
 
         fun refreshToNearestAndUpdate(context: Context) {
-            val appContext = context.applicationContext
-            val manager = AppWidgetManager.getInstance(appContext)
-            val component = ComponentName(appContext, DayMatterWidgetProvider::class.java)
-            val ids = manager.getAppWidgetIds(component)
-            if (ids.isEmpty()) {
-                cancelDailyRefresh(appContext)
-                return
-            }
-
-            val provider = DayMatterWidgetProvider()
-            ids.forEach { widgetId ->
-                provider.resetWidgetSelection(appContext, widgetId)
-            }
-            provider.onUpdate(appContext, manager, ids)
+            DayMatterWidgetProvider().render(context, action = ACTION_WIDGET_DAILY_REFRESH)
         }
 
         fun pinEventToWidget(context: Context, eventId: Long) {
@@ -319,7 +286,7 @@ class DayMatterWidgetProvider : AppWidgetProvider() {
         }
 
         fun isNearestWidgetEvent(context: Context, eventId: Long): Boolean {
-            return DayMatterWidgetProvider().widgetEvents().firstOrNull()?.id == eventId
+            return DayMatterWidgetProvider().widgetEvents(WidgetAppearanceStore.load(context), LocalDate.now()).firstOrNull()?.first?.id == eventId
         }
 
         fun scheduleNextDailyRefresh(context: Context) {

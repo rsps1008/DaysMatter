@@ -13,6 +13,42 @@ object UiText {
         return if (isEnglish()) en else zh
     }
 
+    fun sampleEvent(): String = text("範例事件", "Sample event")
+    fun searchEvents(): String = text("搜尋事件", "Search events")
+    fun noMatchingEvents(): String = text("找不到符合條件的事件", "No matching events")
+    fun deleteExpired(): String = text("刪除所有過期事件", "Delete all past events")
+    fun undo(): String = text("復原", "Undo")
+    fun allCategories(): String = text("所有分類", "All categories")
+    fun widgetCategoryFilter(): String = text("顯示分類", "Event category")
+    fun widgetFixed(): String = text("固定事件（優先顯示）", "Pinned event (shown first)")
+    fun widgetNoFixed(): String = text("自動切換", "Rotate events")
+    fun autoBackup(): String = text("每日自動備份", "Daily automatic backup")
+    fun autoBackupHint(): String = text("開啟後會在有網路時更新同一份 Drive 備份。首次請先手動備份完成授權。", "Updates the same Drive backup when online. Back up manually first to grant access.")
+    fun noBackupYet(): String = text("尚未備份", "No backup yet")
+    fun autoBackupRetry(): String = text("自動備份未完成，請嘗試手動備份。", "Automatic backup did not complete. Try a manual backup.")
+    fun autoBackupScheduleFailed(): String = text("無法啟用自動備份", "Could not schedule automatic backup")
+    fun storageError(): String = text("無法讀取或儲存事件資料", "Could not read or save event data")
+    fun loadingEvents(): String = text("正在載入事件…", "Loading events…")
+    fun pastEvents(count: Int): String = text("過期事件（$count）", "Past events ($count)")
+    fun deleteExpiredBody(count: Int): String = text("要刪除全部 $count 筆過期事件嗎？", "Delete all $count past events?")
+    fun eventDeleted(title: String): String = text("已刪除 $title", "Deleted $title")
+    fun widgetTextSize(percent: Int): String = text("文字大小 $percent%", "Text size $percent%")
+    fun age(years: Int): String = text("滿 $years 歲", "Turns $years")
+    fun anniversary(years: Int): String = text("第 $years 週年", "Anniversary $years")
+    fun lastBackup(date: String): String = text("上次備份 $date", "Last backup $date")
+    fun restoreResult(count: Int, skipped: Int, replace: Boolean, fromDrive: Boolean): String {
+        if (count == 0 || (replace && skipped > 0)) {
+            return text(
+                "未匯入資料（有效 $count 筆，略過 $skipped 筆），現有資料已保留",
+                "No events imported ($count valid, $skipped skipped). Existing events were kept.",
+            )
+        }
+        return if (fromDrive) text(
+            "已從 Google Drive 還原 $count 筆，略過 $skipped 筆",
+            "Restored $count from Google Drive, skipped $skipped",
+        ) else importResult(count, skipped, replace)
+    }
+
     fun appTitle(): String = text("倒數日", "Days Matter")
     fun eventsCount(count: Int): String = text("$count 個事件", "$count events")
     fun settings(): String = text("設定", "Settings")

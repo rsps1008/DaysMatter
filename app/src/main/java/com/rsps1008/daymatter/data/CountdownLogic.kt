@@ -2,9 +2,9 @@ package com.rsps1008.daysmatter.data
 
 import java.time.LocalDate
 import java.time.LocalDateTime
-import java.time.LocalTime
 import java.time.YearMonth
 import java.time.ZoneId
+import java.time.ZonedDateTime
 import java.time.temporal.ChronoUnit
 import java.time.temporal.TemporalAdjusters
 import java.time.format.DateTimeFormatter
@@ -24,6 +24,7 @@ object CountdownLogic {
     private val monthlyFormatter = DateTimeFormatter.ofPattern("dd")
 
     fun resolveTargetDate(event: EventItem, today: LocalDate = LocalDate.now()): LocalDate {
+        if (today.isBefore(event.date)) return event.date
         return when (event.repeatType) {
             RepeatType.NONE -> event.date
             RepeatType.YEARLY -> resolveYearly(event.date, today)
@@ -33,8 +34,9 @@ object CountdownLogic {
         }
     }
 
-    fun resolveCountdown(event: EventItem, today: LocalDate = LocalDate.now()): CountdownInfo {
-        val target = resolveTargetDate(event, today)
+    fun resolveCountdown(event: EventItem, today: LocalDate = LocalDate.now(),
+        target: LocalDate = resolveTargetDate(event, today),
+    ): CountdownInfo {
         val days = ChronoUnit.DAYS.between(today, target)
         val displayText = when {
             days == 0L -> localizedToday()
@@ -51,10 +53,22 @@ object CountdownLogic {
         return CountdownInfo(target, days, displayText, subtitle)
     }
 
-    fun reminderDateTime(event: EventItem, today: LocalDate = LocalDate.now()): LocalDateTime? {
+    fun sortedTargets(events: List<EventItem>, today: LocalDate): List<Pair<EventItem, LocalDate>> {
+        return events.map { it to resolveTargetDate(it, today) }
+            .sortedWith(compareBy<Pair<EventItem, LocalDate>> { it.second.isBefore(today) }
+                .thenBy { kotlin.math.abs(ChronoUnit.DAYS.between(today, it.second)) }
+                .thenBy { it.first.title }
+                .thenByDescending { it.first.createTime })
+    }
+
+    fun nextReminder(event: EventItem, now: ZonedDateTime, earliest: LocalDate = now.toLocalDate()): ZonedDateTime? {
         val time = event.reminderTime ?: return null
-        val targetDate = resolveTargetDate(event, today)
-        return targetDate.atTime(time)
+        if (!event.enableReminder) return null
+        val today = now.toLocalDate()
+        val first = resolveTargetDate(event, maxOf(today, earliest)).atTime(time).atZone(now.zone)
+        if (first.isAfter(now)) return first
+        if (event.repeatType == RepeatType.NONE) return null
+        return resolveTargetDate(event, today.plusDays(1)).atTime(time).atZone(now.zone)
     }
 
     private fun resolveYearly(date: LocalDate, today: LocalDate): LocalDate {

@@ -3,6 +3,7 @@ package com.rsps1008.daysmatter.data
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
+import java.time.format.ResolverStyle
 import java.util.Locale
 
 data class CsvImportResult(
@@ -12,7 +13,7 @@ data class CsvImportResult(
 
 object CsvCodec {
     private const val UTF8_BOM = "\uFEFF"
-    private val legacyDateFormatter = DateTimeFormatter.ofPattern("yyyy/M/d")
+    private val legacyDateFormatter = DateTimeFormatter.ofPattern("uuuu/M/d").withResolverStyle(ResolverStyle.STRICT)
     private val header = listOf(
         "title",
         "category",
@@ -46,27 +47,22 @@ object CsvCodec {
     }
 
     fun decode(csv: String): CsvImportResult {
-        val rows = csv
-            .removePrefix(UTF8_BOM)
-            .replace("\r\n", "\n")
-            .replace('\r', '\n')
-            .lineSequence()
-            .filter { it.isNotBlank() }
-            .toList()
-
+        val rows = parseRows(csv.removePrefix(UTF8_BOM).replace("\r\n", "\n").replace('\r', '\n'))
         if (rows.isEmpty()) {
             return CsvImportResult(emptyList(), listOf("CSV is empty"))
         }
 
-        val dataRows = rows.drop(1)
+        if (rows.first().columns?.map { it.trim() } != header) {
+            return CsvImportResult(emptyList(), listOf("Invalid CSV header"))
+        }
         val imported = mutableListOf<EventItem>()
         val skipped = mutableListOf<String>()
 
-        dataRows.forEachIndexed { index, row ->
-            val columns = parseRow(row)
-            if (columns.size < header.size) {
-                skipped += "line ${index + 2}: not enough columns"
-                return@forEachIndexed
+        rows.drop(1).forEach { row ->
+            val columns = row.columns
+            if (columns == null || columns.size != header.size) {
+                skipped += "line ${row.line}: invalid CSV record"
+                return@forEach
             }
 
             val title = columns[0].trim()
@@ -79,13 +75,18 @@ object CsvCodec {
             val showInWidget = columns[7].trim().equals("true", ignoreCase = true)
 
             if (title.isBlank() || category == null || date == null || repeatType == null) {
-                skipped += "line ${index + 2}: missing required fields"
-                return@forEachIndexed
+                skipped += "line ${row.line}: missing required fields"
+                return@forEach
+            }
+
+            if (enableReminder && reminderTime == null) {
+                skipped += "line ${row.line}: invalid reminder time"
+                return@forEach
             }
 
             if (repeatType == RepeatType.CUSTOM && repeatInterval <= 0) {
-                skipped += "line ${index + 2}: custom repeat interval must be positive"
-                return@forEachIndexed
+                skipped += "line ${row.line}: custom repeat interval must be positive"
+                return@forEach
             }
 
             imported += EventItem(
@@ -104,38 +105,68 @@ object CsvCodec {
     }
 
     private fun escape(text: String): String {
-        if (text.contains(',') || text.contains('"') || text.contains('\n')) {
+        if (text.contains(',') || text.contains('"') || text.contains('\n') || text.contains('\r')) {
             return "\"" + text.replace("\"", "\"\"") + "\""
         }
         return text
     }
 
-    private fun parseRow(line: String): List<String> {
-        val values = mutableListOf<String>()
+    private data class CsvRow(val line: Int, val columns: List<String>?)
+
+    private fun parseRows(csv: String): List<CsvRow> {
+        val rows = mutableListOf<CsvRow>()
+        val fields = mutableListOf<String>()
         val current = StringBuilder()
         var quoted = false
-        var i = 0
-        while (i < line.length) {
-            val ch = line[i]
+        var closedQuote = false
+        var malformed = false
+        var line = 1
+        var recordLine = 1
+
+        fun finishField() {
+            fields += current.toString()
+            current.clear()
+            closedQuote = false
+        }
+
+        fun finishRecord() {
+            finishField()
+            if (malformed || fields.size != 1 || fields[0].isNotBlank()) {
+                rows += CsvRow(recordLine, fields.toList().takeUnless { malformed })
+            }
+            fields.clear()
+            malformed = false
+        }
+
+        var index = 0
+        while (index < csv.length) {
+            val character = csv[index]
             when {
-                ch == '"' -> {
-                    if (quoted && i + 1 < line.length && line[i + 1] == '"') {
+                quoted && character == '"' -> {
+                    if (csv.getOrNull(index + 1) == '"') {
                         current.append('"')
-                        i++
+                        index++
                     } else {
-                        quoted = !quoted
+                        quoted = false
+                        closedQuote = true
                     }
                 }
-                ch == ',' && !quoted -> {
-                    values += current.toString()
-                    current.setLength(0)
+                quoted -> current.append(character)
+                character == ',' -> finishField()
+                character == '\n' -> {
+                    finishRecord()
+                    recordLine = line + 1
                 }
-                else -> current.append(ch)
+                character == '"' && current.isEmpty() && !closedQuote -> quoted = true
+                character == '"' || closedQuote -> malformed = true
+                else -> current.append(character)
             }
-            i++
+            if (character == '\n') line++
+            index++
         }
-        values += current.toString()
-        return values
+        if (quoted) malformed = true
+        finishRecord()
+        return rows
     }
 
     private fun parseDate(value: String): LocalDate? {
