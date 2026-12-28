@@ -2,7 +2,16 @@ package com.rsps1008.daysmatter.ui
 
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
-import android.content.res.Configuration
+import android.content.Context
+import android.graphics.Bitmap
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.graphicsLayer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import android.graphics.Color as AndroidColor
 import android.util.Size
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -16,7 +25,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -53,8 +61,10 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.rsps1008.daysmatter.data.EventItem
 import com.rsps1008.daysmatter.widget.DayMatterWidgetProvider
 import com.rsps1008.daysmatter.widget.WidgetAppearance
-import com.rsps1008.daysmatter.widget.WidgetAppearanceStore
-import com.rsps1008.daysmatter.widget.createWidgetBackground
+import com.rsps1008.daysmatter.widget.PhotoStyle
+import com.rsps1008.daysmatter.widget.drawWidgetBackground
+import com.rsps1008.daysmatter.widget.loadWidgetPhoto
+import com.rsps1008.daysmatter.widget.widgetSize
 import com.rsps1008.daysmatter.widget.createWidgetViews
 import java.time.LocalDate
 import kotlin.math.PI
@@ -72,12 +82,18 @@ internal fun rememberWidgetPreviewSize(): Size? {
         val component = ComponentName(context, DayMatterWidgetProvider::class.java)
         val widgetId = manager.getAppWidgetIds(component).firstOrNull() ?: return@remember null
         val options = manager.getAppWidgetOptions(widgetId)
-        val landscape = orientation == Configuration.ORIENTATION_LANDSCAPE
-        val widthKey = if (landscape) AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH else AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH
-        val heightKey = if (landscape) AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT else AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT
-        val width = options.getInt(widthKey)
-        val height = options.getInt(heightKey)
-        if (width > 0 && height > 0) Size(width, height) else null
+        widgetSize(context, options)
+    }
+}
+
+// Draw the photo directly while editing instead of allocating a new bitmap per gesture.
+private class PreviewHost(context: Context) : FrameLayout(context) {
+    var drawPhoto: (android.graphics.Canvas) -> Unit = {}
+    init { setWillNotDraw(false) }
+
+    override fun onDraw(canvas: android.graphics.Canvas) {
+        super.onDraw(canvas)
+        drawPhoto(canvas)
     }
 }
 
@@ -87,31 +103,56 @@ internal fun WidgetAppearancePreview(
     event: Pair<EventItem, LocalDate>?,
     today: LocalDate,
     size: Size? = null,
+    onTransform: ((PhotoStyle) -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    val color = WidgetAppearanceStore.backgroundColor(appearance)
-    val background = remember(context, color, appearance.photoVersion) {
-        createWidgetBackground(context, color, appearance.photoVersion)
+    val target = size ?: Size(320, 56)
+    val photo = androidx.compose.runtime.key(appearance.photoVersion) {
+        produceState<Bitmap?>(null, context) {
+            value = withContext(Dispatchers.IO) { loadWidgetPhoto(context, appearance.photoVersion) }
+        }.value
     }
-    val views = remember(context, appearance, background, event, today) {
-        createWidgetViews(context, appearance, background, event, today)
+    val views = remember(context, appearance, photo, event, today, target) {
+        createWidgetViews(context, appearance, photo, event, today, target, preview = true)
     }
-    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        AndroidView(
-            factory = { FrameLayout(it) },
-            modifier = Modifier
-                .widthIn(max = size?.width?.dp ?: 390.dp)
-                .fillMaxWidth()
-                .height(size?.height?.dp ?: 56.dp),
-            update = { host ->
-                val child = host.getChildAt(0)
-                if (child == null) {
-                    host.addView(views.apply(host.context, host), FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-                } else {
-                    views.reapply(host.context, child)
-                }
-            },
-        )
+    val currentStyle by rememberUpdatedState(appearance.photo)
+    val change by rememberUpdatedState(onTransform)
+    BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        val scale = minOf(1f, maxWidth.value / target.width, minOf(240f, LocalConfiguration.current.screenHeightDp * .38f) / target.height)
+        Box(Modifier.size((target.width * scale).dp, (target.height * scale).dp)) {
+            AndroidView(
+                factory = { PreviewHost(it) },
+                modifier = Modifier.requiredSize(target.width.dp, target.height.dp)
+                    .graphicsLayer(scaleX = scale, scaleY = scale),
+                update = { host ->
+                    host.drawPhoto = { canvas ->
+                        drawWidgetBackground(canvas, appearance, photo, target, host.width.toFloat(), host.height.toFloat())
+                    }
+                    host.invalidate()
+                    val child = host.getChildAt(0)
+                    if (child == null) {
+                        host.addView(views.apply(host.context, host), FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+                    } else {
+                        views.reapply(host.context, child)
+                    }
+                },
+            )
+            if (onTransform != null && photo != null) {
+                Box(Modifier.matchParentSize().pointerInput(photo) {
+                    var style = currentStyle
+                    var observed = style
+                    detectTransformGestures { centroid, pan, zoom, _ ->
+                        if (observed != currentStyle) style = currentStyle
+                        observed = currentStyle
+                        style = style.transform(
+                            photo.width, photo.height, this.size.width.toFloat(), this.size.height.toFloat(),
+                            centroid.x, centroid.y, pan.x, pan.y, zoom,
+                        )
+                        change?.invoke(style)
+                    }
+                })
+            }
+        }
     }
 }
 
@@ -144,7 +185,7 @@ internal fun WidgetColorDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                WidgetAppearancePreview(appearance.copy(accentColor = draftColor), event, today)
+                WidgetAppearancePreview(appearance.copy(accentColor = draftColor), event, today, rememberWidgetPreviewSize())
                 ColorWheel(
                     hue = hue,
                     saturation = saturation,

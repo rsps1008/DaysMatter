@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Bitmap
+import android.os.Bundle
 import com.rsps1008.daysmatter.alarm.runInBackground
 import com.rsps1008.daysmatter.MainActivity
 import com.rsps1008.daysmatter.R
@@ -35,6 +36,15 @@ class DayMatterWidgetProvider : AppWidgetProvider() {
         }
     }
 
+    override fun onAppWidgetOptionsChanged(
+        context: Context, manager: AppWidgetManager, appWidgetId: Int, newOptions: Bundle,
+    ) {
+        runInBackground {
+            DayMatterRepository.awaitLoaded()
+            render(context, intArrayOf(appWidgetId))
+        }
+    }
+
     override fun onDisabled(context: Context) {
         cancelDailyRefresh(context)
     }
@@ -58,7 +68,7 @@ class DayMatterWidgetProvider : AppWidgetProvider() {
         val today = LocalDate.now()
         val appearance = WidgetAppearanceStore.load(context)
         val events = widgetEvents(appearance, today)
-        val background = createWidgetBackground(context, WidgetAppearanceStore.backgroundColor(appearance), appearance.photoVersion)
+        val photo = loadWidgetPhoto(context, appearance.photoVersion)
         ids.forEach { id ->
             val selectedId = preferences(context).getLong(selectionKey(id), 0L)
             val currentIndex = events.indexOfFirst { it.first.id == selectedId }
@@ -74,8 +84,9 @@ class DayMatterWidgetProvider : AppWidgetProvider() {
             } else if (selected.first.id != selectedId) {
                 saveSelection(context, id, selected.first.id)
             }
-            updateWidget(context, manager, id, appearance, background, selected, today)
+            updateWidget(context, manager, id, appearance, photo, selected, today)
         }
+        photo?.recycle()
         scheduleNextDailyRefresh(context)
     }
 
@@ -84,11 +95,12 @@ class DayMatterWidgetProvider : AppWidgetProvider() {
         manager: AppWidgetManager,
         widgetId: Int,
         appearance: WidgetAppearance,
-        background: Bitmap,
+        photo: Bitmap?,
         selected: Pair<EventItem, LocalDate>?,
         today: LocalDate,
     ) {
-        val remoteViews = createWidgetViews(context, appearance, background, selected, today)
+        val size = widgetSize(context, manager.getAppWidgetOptions(widgetId))
+        val remoteViews = createWidgetViews(context, appearance, photo, selected, today, size)
         val launchIntent = PendingIntent.getActivity(
             context,
             0,

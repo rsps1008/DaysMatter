@@ -68,6 +68,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rsps1008.daysmatter.data.EventCategory
 import com.rsps1008.daysmatter.data.EventItem
 import com.rsps1008.daysmatter.drive.DriveAutoBackupJob
+import com.rsps1008.daysmatter.widget.PhotoStyle
 import com.rsps1008.daysmatter.widget.WidgetAppearance
 import com.rsps1008.daysmatter.widget.WidgetAppearanceStore
 import com.rsps1008.daysmatter.widget.widgetCandidates
@@ -275,6 +276,8 @@ private fun WidgetSettings(
     var fixedEvent by rememberSaveable { mutableStateOf(initial.fixedEventId) }
     var textScale by rememberSaveable { mutableFloatStateOf(initial.textScalePercent.toFloat()) }
     var photoVersion by rememberSaveable { mutableStateOf(initial.photoVersion) }
+    var photoStyle by rememberSaveable { mutableStateOf(initial.photo) }
+    var editingPhoto by rememberSaveable { mutableStateOf(false) }
     var photoLoading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     var showColorPicker by rememberSaveable { mutableStateOf(false) }
@@ -294,6 +297,7 @@ private fun WidgetSettings(
         fixedEventId = fixedEvent,
         textScalePercent = textScale.roundToInt(),
         photoVersion = photoVersion,
+        photo = photoStyle,
     )
 
     fun applyAppearance() = onAppearanceChanged(appearance())
@@ -305,6 +309,7 @@ private fun WidgetSettings(
                 val result = runCatching { withContext(Dispatchers.IO) { saveWidgetPhoto(context, uri) } }
                 photoLoading = false
                 result.onSuccess {
+                    photoStyle = photoStyle.copy(zoom = 1f, x = .5f, y = .5f, brightness = 0)
                     photoVersion = System.currentTimeMillis().coerceAtLeast(1L)
                     applyAppearance()
                 }.onFailure {
@@ -339,8 +344,11 @@ private fun WidgetSettings(
         )
         if (photoVersion != 0L) {
             HorizontalDivider()
+            SettingsRow(UiText.editPhoto(), onClick = { if (!photoLoading) editingPhoto = true })
+            HorizontalDivider()
             SettingsRow(UiText.widgetRemovePhoto(), onClick = {
                 if (!photoLoading) {
+                    photoStyle = PhotoStyle()
                     photoVersion = 0L
                     applyAppearance()
                     widgetPhotoFile(context).delete()
@@ -386,7 +394,7 @@ private fun WidgetSettings(
                 onValueChangeFinished = ::applyAppearance,
                 valueRange = 0f..100f,
             )
-            Text(UiText.widgetColor(), style = MaterialTheme.typography.titleSmall)
+            Text(if (photoVersion != 0L && photoStyle.framed) UiText.cardColor() else UiText.widgetColor(), style = MaterialTheme.typography.titleSmall)
             Spacer(modifier = Modifier.height(8.dp))
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -410,6 +418,16 @@ private fun WidgetSettings(
                 )
             }
         }
+    }
+    if (editingPhoto && photoVersion != 0L) {
+        PhotoEditor(appearance(), previewEvent, today, previewSize,
+            onDismiss = { editingPhoto = false },
+            onSave = {
+                photoStyle = it
+                applyAppearance()
+                editingPhoto = false
+            },
+        )
     }
     if (showColorPicker) {
         WidgetColorDialog(
