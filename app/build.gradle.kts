@@ -23,8 +23,8 @@ android {
         applicationId = "com.rsps1008.daysmatter"
         minSdk = 28
         targetSdk = 36
-        versionCode = 13
-        versionName = "1.3"
+        versionCode = 14
+        versionName = "1.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
